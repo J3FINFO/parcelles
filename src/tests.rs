@@ -1,0 +1,420 @@
+//! Essais. L'interface tourne sur un faux Bureau : le vrai n'est jamais lu ni modifié.
+use crate::app::{self, dispatch, with, App};
+use crate::config::*;
+use crate::geometry::*;
+use crate::organizer as o;
+use crate::{dnd, win, zone};
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Ole::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new(names: &[&str]) -> Temp {
+        let d = std::env::temp_dir().join(format!("parcelles-essai-{}", new_id()));
+        std::fs::create_dir_all(d.join("bureau")).unwrap();
+        let t = Temp(d);
+        for n in names {
+            if n.contains('.') { std::fs::write(t.path(n), "x").unwrap() } else { std::fs::create_dir(t.path(n)).unwrap() }
+        }
+        t
+    }
+    fn desk(&self) -> String {
+        self.0.join("bureau").display().to_string()
+    }
+    fn path(&self, n: &str) -> String {
+        format!("{}\\{n}", self.desk())
+    }
+    fn list(&self) -> Vec<String> {
+        o::list_folder(&self.desk()).unwrap()
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn all(zones: &mut [Zone]) -> Vec<String> {
+    let mut v: Vec<String> = o::static_tabs(zones).flat_map(|t| t.items.clone()).collect();
+    v.sort();
+    v
+}
+fn sorted(mut v: Vec<String>) -> Vec<String> {
+    v.sort();
+    v
+}
+fn one(tabs: Vec<Tab>) -> Zone {
+    Zone { tabs, ..Default::default() }
+}
+
+#[test]
+fn auto_layout_places_every_item_once() {
+    let t = Temp::new(&["a.pdf", "b.lnk", "c.png", "dossier", "x.zzz", "z.zip", "m.mp3"]);
+    let (mut zones, rules) = o::auto_layout(&t.list(), (0, 0, 1920, 1080), 48);
+    assert_eq!(all(&mut zones), sorted(t.list()));
+    assert_eq!((rules.len(), o::static_tabs(&mut zones).filter(|t| t.catch_all).count()), (6, 1));
+    for (i, a) in zones.iter().enumerate() {
+        assert!(a.x >= 0 && a.x + a.w <= 1920 && a.y + a.h <= 1080);
+        for b in &zones[i + 1..] {
+            assert!(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+        }
+    }
+}
+
+#[test]
+fn reconcile_prunes_routes_and_adopts() {
+    let t = Temp::new(&["a.pdf", "b.qqq"]);
+    let docs = Tab { items: vec![t.path("disparu.txt")], ..Tab::named("Docs") };
+    let rules = [Rule { category: "Documents".into(), pattern: "".into(), tab_id: docs.id.clone() }];
+    let (mut zones, dirs) = (vec![one(vec![docs])], [t.desk()]);
+    assert!(o::reconcile(&mut zones, &rules, &t.list(), &dirs, false));
+    assert_eq!(all(&mut zones), [t.path("a.pdf")]);
+    assert!(o::reconcile(&mut zones, &rules, &t.list(), &dirs, true));
+    assert!(all(&mut zones) == sorted(t.list()) && zones[1].tab().catch_all);
+    assert!(!o::reconcile(&mut zones, &rules, &t.list(), &dirs, true));
+}
+
+#[test]
+fn unplugged_drive_keeps_items() {
+    let mut z = vec![one(vec![Tab { items: vec!["Q:\\absent\\film.mkv".into()], ..Default::default() }])];
+    assert!(!o::reconcile(&mut z, &[], &[], &["C:\\bureau".into()], true));
+}
+
+#[test]
+fn pattern_rules() {
+    let t = Temp::new(&["Facture_1.pdf", "autre.pdf"]);
+    let (a, b) = (Tab { items: t.list(), ..Default::default() }, Tab::default());
+    let rule = Rule { category: o::PATTERN.into(), pattern: "facture*; *.bak".into(), tab_id: b.id.clone() };
+    let mut z = vec![one(vec![a, b])];
+    o::apply_rules(&mut z, &[rule], &t.list());
+    assert_eq!((&z[0].tabs[0].items, &z[0].tabs[1].items), (&vec![t.path("autre.pdf")], &vec![t.path("Facture_1.pdf")]));
+}
+
+#[test]
+fn paths_and_names() {
+    assert_eq!(o::parent("C:\\a\\b.txt"), "C:\\a");
+    assert_eq!(o::parent("C:\\b.txt"), "C:\\");
+    assert_eq!(o::display_name("C:\\x\\Été.LNK"), "Été");
+    assert_eq!(o::display_name("C:\\"), "C:");
+    assert_eq!(o::display_name(o::RECYCLE_BIN), "Corbeille");
+}
+
+#[test]
+fn store_roundtrip_corruption_and_python_file() {
+    let t = Temp::new(&[]);
+    let mut s = Store::open(&t.0);
+    s.zones = vec![Zone { x: 5, active: 1, ..one(vec![Tab::named("Été"), Tab::named("B")]) }];
+    s.take_snapshot("un", false);
+    s.zones[0].x = 99;
+    s.save().unwrap();
+    let mut s = Store::open(&t.0);
+    assert!(s.zones[0].x == 99 && s.zones[0].tab().title == "B");
+    let snap = s.snapshots[0].clone();
+    s.restore_snapshot(snap);
+    assert!(s.zones[0].x == 5 && s.snapshots[0].auto);
+    (0..9).for_each(|_| s.take_snapshot("auto", true));
+    assert_eq!(s.snapshots.len(), 6); // 5 automatiques et celle de l'utilisateur
+    let f = t.0.join("config.json");
+    std::fs::write(&f, "{cassé").unwrap();
+    assert!(Store::open(&t.0).zones.is_empty());
+    assert!(std::fs::read_dir(&t.0).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("config.abime-")));
+    std::fs::write(&f, r#"{"settings":{"theme":"light","opacity":400},"zones":[{"tabs":[],"futur":1,"active":9}]}"#).unwrap();
+    let s = Store::open(&t.0);
+    assert!(s.settings.theme == "light" && s.settings.opacity == 100 && s.zones[0].tab().kind == "static");
+}
+
+#[test]
+fn snapping_and_fitting() {
+    let scr = [rect(0, 0, 1000, 800)];
+    assert_eq!(snap_move(rect(4, 300, 200, 100), &[], &scr, 1.0).x, 10);
+    let r = snap_move(rect(315, 98, 200, 100), &[rect(100, 100, 200, 100)], &scr, 1.0);
+    assert_eq!((r.x, r.y), (310, 100));
+    assert_eq!(snap_resize(rect(100, 100, 885, 100), Edges { right: true, ..Default::default() }, &[], &scr, 1.0).w, 890);
+    assert_eq!(fit(rect(5000, 100, 300, 200), &scr), rect(700, 100, 300, 200));
+}
+
+#[test]
+fn scaled_screens_roundtrip() {
+    let s = [win::Screen { full: rect(0, 0, 3840, 2160), work: rect(0, 0, 3840, 2100), scale: 1.5, primary: true },
+             win::Screen { full: rect(3840, 0, 1920, 1080), work: rect(3840, 0, 1920, 1040), scale: 1.0, primary: false }];
+    let (r, k) = win::to_physical(rect(100, 200, 300, 400), &s);
+    assert_eq!((r, k), (rect(150, 300, 450, 600), 1.5));
+    assert_eq!(win::to_logical(r.x, r.y, &s), (100, 200));
+    let (r, k) = win::to_physical(rect(4000, 50, 300, 400), &s);
+    assert_eq!((r.x, k, win::to_logical(r.x, r.y, &s)), (4000, 1.0, (4000, 50)));
+}
+
+// ---------------------------------------------------------------- interface
+struct Ui {
+    t: Temp,
+    _one: MutexGuard<'static, ()>,
+}
+
+/// Une seule interface à la fois : l'empilement des fenêtres est partagé.
+fn ui() -> Ui {
+    static ONE: Mutex<()> = Mutex::new(());
+    let lock = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    unsafe { let _ = OleInitialize(None); }
+    let t = Temp::new(&["a.pdf", "b.txt", "c.png", "d.zzz", "dossier"]);
+    let mut s = Store::open(&t.0);
+    (s.settings.dblclick_hide, s.settings.animations) = (false, false);
+    app::start(s, Some(t.desk())).unwrap();
+    Ui { t, _one: lock }
+}
+impl Drop for Ui {
+    fn drop(&mut self) {
+        app::stop();
+    }
+}
+
+fn get<R>(f: impl FnOnce(&mut App) -> R) -> R {
+    with(f).expect("état indisponible")
+}
+
+fn wait(mut f: impl FnMut(&mut App) -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        let mut m = MSG::default();
+        while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+            unsafe { DispatchMessageW(&m); }
+        }
+        if get(&mut f) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+fn send(h: HWND, msg: u32, x: i32, y: i32) {
+    unsafe { SendMessageW(h, msg, Some(WPARAM(0)), Some(LPARAM((y << 16 | x & 0xffff) as isize))); }
+}
+
+#[test]
+fn organize_then_new_file_is_routed() {
+    let u = ui();
+    dispatch(App::organize);
+    assert_eq!(get(|a| all(&mut a.store.zones).len()), 5);
+    std::fs::write(u.t.path("nouveau.docx"), "x").unwrap();
+    assert!(wait(|a| o::static_tabs(&mut a.store.zones).any(|t| t.title == "Documents" && t.items.iter().any(|p| p.ends_with("nouveau.docx")))));
+}
+
+#[test]
+fn assign_reorders_and_moves() {
+    let u = ui();
+    let (a, b) = (Tab::named("A"), Tab::named("B"));
+    let (ia, ib) = (a.id.clone(), b.id.clone());
+    dispatch(|s| s.add_zone(one(vec![a, b])));
+    let p = ["a.pdf", "b.txt", "c.png"].map(|n| u.t.path(n));
+    dispatch(|s| s.assign(&p, &ia, None));
+    dispatch(|s| s.assign(&p[..1], &ia, Some(3)));
+    assert_eq!(get(|s| s.find_tab(&ia).unwrap().items.clone()), [p[1].clone(), p[2].clone(), p[0].clone()]);
+    dispatch(|s| s.assign(&p[2..], &ib, None));
+    assert_eq!(get(|s| s.find_tab(&ia).unwrap().items.clone()), [p[1].clone(), p[0].clone()]);
+    assert_eq!(get(|s| s.find_tab(&ib).unwrap().items.clone()), [p[2].clone()]);
+}
+
+#[test]
+fn drop_never_reports_move() {
+    let every = DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0 | DROPEFFECT_LINK.0);
+    assert_eq!(dnd::answer(every), DROPEFFECT_COPY);
+    assert_eq!(dnd::answer(DROPEFFECT_MOVE), DROPEFFECT_NONE);
+    let u = ui();
+    dispatch(|a| a.add_zone(one(vec![Tab::default()])));
+    dispatch(|a| a.drop_paths(0, vec![u.t.path("a.pdf")], None, false));
+    assert_eq!(get(|a| a.zones[0].entries.len()), 1);
+    assert!(std::path::Path::new(&u.t.path("a.pdf")).exists());
+}
+
+#[test]
+fn portal_navigation_and_real_move() {
+    let u = ui();
+    let sub = u.t.path("dossier");
+    std::fs::create_dir(format!("{sub}\\interne")).unwrap();
+    dispatch(|a| a.add_zone(one(vec![Tab { kind: "portal".into(), path: sub.clone(), sort: "name".into(), ..Default::default() }])));
+    assert!(wait(|a| a.zones[0].entries.len() == 1));
+    dispatch(|a| { let e = a.zones[0].entries[0].clone(); a.open_entry(0, e, None) });
+    assert!(get(|a| a.zones[0].folder(a.model(0)).ends_with("interne")));
+    dispatch(|a| a.go_back(0));
+    assert_eq!(get(|a| a.zones[0].folder(a.model(0)).to_string()), sub);
+    assert!(wait(|a| a.zones[0].entries.len() == 1));
+    dispatch(|a| a.drop_paths(0, vec![u.t.path("b.txt")], None, false));
+    assert!(wait(|a| a.zones[0].entries.len() == 2));
+    assert!(!std::path::Path::new(&u.t.path("b.txt")).exists());
+}
+
+#[test]
+fn merge_detach_remove_restore() {
+    let _u = ui();
+    dispatch(App::organize);
+    let (n, before) = get(|a| (a.zones.len(), all(&mut a.store.zones)));
+    let (x, y) = get(|a| (a.store.zones[0].id.clone(), a.store.zones[1].id.clone()));
+    dispatch(|a| a.merge(&x, &y));
+    assert!(get(|a| a.zones.len() == n - 1 && all(&mut a.store.zones) == before));
+    dispatch(|a| a.detach(&y, 0));
+    assert!(get(|a| a.zones.len() == n && all(&mut a.store.zones) == before));
+    dispatch(|a| a.set_hide_native(true));
+    let tabs: Vec<String> = get(|a| a.store.zones.iter().map(|z| z.tab().id.clone()).collect());
+    tabs.iter().for_each(|t| dispatch(|a| a.remove_tab(t)));
+    // Rien ne disparaît quand les icônes de Windows sont masquées.
+    assert_eq!(get(|a| all(&mut a.store.zones)), before);
+    dispatch(|a| a.restore(0));
+    assert!(get(|a| a.zones.len() == a.store.zones.len()));
+}
+
+#[test]
+fn rename_keeps_place() {
+    let u = ui();
+    let t = Tab::default();
+    let id = t.id.clone();
+    dispatch(|a| a.add_zone(one(vec![t])));
+    dispatch(|a| a.assign(&[u.t.path("a.pdf"), u.t.path("b.txt")], &id, None));
+    let e = zone::entry(&u.t.path("a.pdf"));
+    assert!(get(|a| a.rename(&e, "x/y")).is_err() && get(|a| a.rename(&e, "b.txt")).is_err());
+    dispatch(|a| a.rename(&e, "z.pdf").unwrap());
+    assert_eq!(get(|a| a.find_tab(&id).unwrap().items.clone()), [u.t.path("z.pdf"), u.t.path("b.txt")]);
+}
+
+#[test]
+fn mouse_moves_folds_resizes_and_selects() {
+    let u = ui();
+    let t = Tab { items: vec![u.t.path("a.pdf"), u.t.path("b.txt")], ..Default::default() };
+    dispatch(|a| {
+        a.store.settings.snap = false;
+        a.add_zone(Zone { x: 300, y: 300, w: 300, h: 200, tabs: vec![t], ..Default::default() });
+    });
+    let k = get(|a| a.screens.iter().find(|s| s.primary).unwrap().scale);
+    let p = |v: i32| (v as f32 * k) as i32;
+    let h = get(|a| a.zones[0].hwnd);
+    let start = get(|a| a.zones[0].rect());
+    // Les coordonnées sont relatives à la fenêtre, qui suit la souris.
+    send(h, WM_LBUTTONDOWN, p(100), p(18));
+    send(h, WM_MOUSEMOVE, p(100) + 60, p(18) + 40);
+    send(h, WM_LBUTTONUP, p(100), p(18));
+    assert_eq!(get(|a| (a.zones[0].rect().x - start.x, a.zones[0].rect().y - start.y)), (60, 40));
+    assert_ne!(get(|a| a.store.zones[0].x), 300);
+    let r = get(|a| a.zones[0].rect());
+    send(h, WM_LBUTTONDOWN, r.w - 2, r.h - 2);
+    send(h, WM_MOUSEMOVE, r.w + 48, r.h + 28);
+    send(h, WM_LBUTTONUP, r.w + 48, r.h + 28);
+    assert_eq!(get(|a| (a.zones[0].rect().w - r.w, a.zones[0].rect().h - r.h)), (50, 30));
+    send(h, WM_LBUTTONDOWN, p(40), p(60));
+    send(h, WM_LBUTTONUP, p(40), p(60));
+    assert_eq!(get(|a| a.zones[0].sel.clone()), [true, false]);
+    send(h, WM_LBUTTONDBLCLK, p(100), p(18));
+    assert_eq!(get(|a| a.zones[0].rect().h), (36.0 * k).round() as i32);
+    dispatch(|a| a.expand(0));
+    assert!(get(|a| a.zones[0].rect().h == r.h + 30 && a.store.zones[0].collapsed));
+}
+
+#[test]
+fn settings_pages_and_clicks() {
+    let _u = ui();
+    dispatch(App::organize);
+    dispatch(App::open_settings);
+    for i in 0..6 {
+        dispatch(|a| a.show_page(i));
+    }
+    // Clavier : la première position après les 6 pages est le bouton « Quitter » de « À propos » ;
+    // sur « Apparence », on descend jusqu'au curseur d'opacité (6 pages, thème, 8 couleurs).
+    dispatch(|a| a.show_page(1));
+    let h = get(|a| a.settings.as_ref().unwrap().hwnd);
+    let key = |k: usize| unsafe { SendMessageW(h, WM_KEYDOWN, Some(WPARAM(k)), Some(LPARAM(0))); };
+    (0..16).for_each(|_| key(0x09));
+    key(0x27);
+    assert_eq!(get(|a| a.store.settings.opacity), 63);
+    key(0x09);
+    key(0x20);
+    assert!(!get(|a| a.store.settings.blur));
+}
+
+#[test]
+fn icons_load_and_zones_stay_just_above_desktop() {
+    let _u = ui();
+    dispatch(App::organize);
+    assert!(wait(|a| a.icons.cache.len() >= 5));
+    assert!(get(|a| a.icons.cache.values().all(Option::is_some)));
+    let ours = get(|a| a.handles());
+    assert!(wait(|_| win::above_desktop().take(ours.len()).all(|h| ours.contains(&h))));
+}
+
+fn post(h: HWND, msg: u32, x: i32, y: i32) {
+    unsafe { PostMessageW(Some(h), msg, WPARAM(0), LPARAM((y << 16 | x & 0xffff) as isize)).unwrap(); }
+}
+
+#[test]
+fn settings_react_to_mouse() {
+    let _u = ui();
+    dispatch(App::open_settings);
+    let h = get(|a| a.settings.as_ref().unwrap().hwnd);
+    let k = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(h) } as f32 / 96.0;
+    let p = |v: i32| (v as f32 * k) as i32;
+    for (msg, page) in [(true, 2), (false, 1)] {
+        for m in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+            let f = if msg { send } else { post };
+            f(h, m, p(60), p(81 + page * 38));
+        }
+        assert!(wait(|a| a.settings.as_ref().unwrap().page == page as usize), "page {page}, envoi direct : {msg}, modal {}", get(|a| a.modal));
+    }
+}
+
+/// Rejoue ce que fait Windows pendant un glisser, avec les données réelles de l'Explorateur.
+fn ole_drop(paths: &[String], i: usize, at: (f32, f32)) -> DROPEFFECT {
+    let hwnd = get(|a| a.zones[i].hwnd);
+    let r = get(|a| a.zones[i].rect());
+    let pt = windows::Win32::Foundation::POINTL { x: r.x + (r.w as f32 * at.0) as i32, y: r.y + (r.h as f32 * at.1) as i32 };
+    let target: IDropTarget = dnd::DropTarget { hwnd, helper: None }.into();
+    let data = dnd::data_object(paths).unwrap();
+    let all = DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0 | DROPEFFECT_LINK.0);
+    let mut e = all;
+    unsafe {
+        target.DragEnter(&data, Default::default(), pt, &mut e).unwrap();
+        e = all;
+        target.DragOver(Default::default(), pt, &mut e).unwrap();
+        assert!(get(|a| a.zones[i].drop_row.is_some()));
+        e = all;
+        target.Drop(&data, Default::default(), pt, &mut e).unwrap();
+    }
+    e
+}
+
+#[test]
+fn ole_drop_from_explorer_and_between_zones() {
+    let u = ui();
+    let (a, b) = (Tab { items: vec![u.t.path("a.pdf"), u.t.path("c.png")], ..Tab::named("A") }, Tab::named("B"));
+    dispatch(|s| s.add_zone(Zone { x: 50, y: 50, ..one(vec![a]) }));
+    dispatch(|s| s.add_zone(Zone { x: 500, y: 50, ..one(vec![b]) }));
+    assert_eq!(ole_drop(&[u.t.path("b.txt")], 1, (0.5, 0.6)), DROPEFFECT_COPY);
+    dispatch(|s| s.drag = Some(vec![u.t.path("a.pdf")]));
+    ole_drop(&[u.t.path("a.pdf")], 1, (0.5, 0.9));
+    dispatch(|s| s.drag = None);
+    assert_eq!(get(|s| s.model(0).tab().items.clone()), [u.t.path("c.png")]);
+    assert_eq!(get(|s| s.model(1).tab().items.clone()), [u.t.path("b.txt"), u.t.path("a.pdf")]);
+    assert!(std::path::Path::new(&u.t.path("a.pdf")).exists() && get(|s| s.zones[1].drop_row.is_none()));
+}
+
+/// Enregistre le rendu des réglages dans le dossier PARCELLES_RENDU.
+#[test]
+fn render_settings() {
+    let _u = ui();
+    dispatch(App::organize);
+    dispatch(App::open_settings);
+    for page in 0..6 {
+        dispatch(|a| {
+            a.settings.as_mut().unwrap().rule_cat = o::PATTERN.into();
+            a.show_page(page);
+        });
+        let dir = std::env::var("PARCELLES_RENDU").ok();
+        get(|a| {
+            let f = a.settings.as_ref().unwrap().surface.as_ref().unwrap();
+            assert!(f.w > 400 && f.h > 300);
+            if let Some(d) = dir {
+                f.save(&format!("{d}/page{page}.bmp"));
+            }
+        });
+    }
+}

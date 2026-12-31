@@ -1,0 +1,750 @@
+//! Chef d'orchestre : état global, Bureau, zones, actions et menus.
+use crate::config::*;
+use crate::dialogs::{ask, confirm, warn};
+use crate::geometry::Rect;
+use crate::gfx::Gfx;
+use crate::icons::Icons;
+use crate::menu::Menu;
+use crate::organizer::{self, is_virtual, norm, parent, static_tabs};
+use crate::overlay::Overlay;
+use crate::settings::SettingsWin;
+use crate::win::{self, FileOp, Screen, Watch};
+use crate::zone::{self, entry, Entry, ZoneWin};
+use std::cell::RefCell;
+use std::collections::{HashSet, VecDeque};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use windows::core::{w, Result, PCWSTR, PWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::UI::Controls::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const MSG_FILES: u32 = WM_APP + 1;
+const MSG_ICONS: u32 = WM_APP + 2;
+const MSG_TRAY: u32 = WM_APP + 3;
+const MSG_PORTAL: u32 = WM_APP + 4;
+const T_TICK: usize = 1;
+const T_CLICK: usize = 2;
+const T_SAVE: usize = 3;
+const T_SYNC: usize = 4;
+const T_SCREENS: usize = 5;
+pub const HOTKEYS: [(&str, &str); 2] = [("Ctrl+Alt+P", "Zones au premier plan"), ("Ctrl+Alt+H", "Masquer ou afficher les zones")];
+const SORTS: [(&str, &str); 5] = [("manual", "Manuel"), ("name", "Nom"), ("type", "Type"), ("date", "Date de modification"), ("size", "Taille")];
+
+type Listings = Arc<Mutex<Vec<(String, Vec<Entry>)>>>;
+
+pub struct App {
+    pub hwnd: HWND,
+    pub store: Store,
+    pub gfx: Gfx,
+    pub icons: Icons,
+    pub zones: Vec<ZoneWin>,
+    pub settings: Option<SettingsWin>,
+    pub settings_dirty: bool,
+    pub overlays: Vec<Overlay>,
+    pub screens: Vec<Screen>,
+    pub hidden: bool,
+    pub peeking: bool,
+    pub modal: u32,
+    pub refused: [bool; 2],
+    /// Éléments en cours de glissement depuis une de nos zones.
+    pub drag: Option<Vec<String>>,
+    queue: VecDeque<Box<dyn FnOnce()>>,
+    clicks: win::DesktopClicks,
+    watches: Vec<Watch>,
+    listings: Listings,
+    tip: HWND,
+    /// Bureau de remplacement (essais) : le vrai n'est alors ni lu ni modifié.
+    fake_desktop: Option<String>,
+}
+
+thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
+
+/// Accès à l'état. None s'il est déjà emprunté : Windows rappelle parfois nos fenêtres
+/// pendant un appel, et ces messages-là peuvent être ignorés sans dommage.
+pub fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
+}
+
+/// Exécute `f`, redessine, puis lance les actions différées (menus, dialogues) hors emprunt.
+pub fn dispatch(f: impl FnOnce(&mut App)) {
+    with(|a| {
+        f(a);
+        a.flush();
+    });
+    while let Some(act) = with(|a| a.queue.pop_front()).flatten() {
+        act();
+        with(App::flush);
+    }
+}
+
+/// Encadre une boucle modale.
+pub fn modal<R>(f: impl FnOnce() -> R) -> R {
+    with(|a| a.modal += 1);
+    let r = f();
+    with(|a| a.modal -= 1);
+    r
+}
+
+pub fn start(store: Store, fake_desktop: Option<String>) -> Result<()> {
+    unsafe {
+        let class = w!("ParcellesControl");
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: win::instance(), lpszClassName: class, ..Default::default() });
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class, w!("Parcelles"), WS_POPUP, 0, 0, 0, 0, None, None, Some(win::instance()), None)?;
+        let tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, None, WS_POPUP | WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP), 0, 0, 0, 0,
+                                  Some(hwnd), None, Some(win::instance()), None).unwrap_or_default();
+        SendMessageW(tip, TTM_SETMAXTIPWIDTH, None, Some(LPARAM(600)));
+        SendMessageW(tip, TTM_ADDTOOLW, None, Some(LPARAM(&tool(hwnd, &mut [0u16]) as *const _ as isize)));
+        let refused = [(1, 'P'), (2, 'H')].map(|(i, k)| RegisterHotKey(Some(hwnd), i, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, k as u32).is_err());
+        let app = App {
+            hwnd, store, gfx: Gfx::new()?, icons: Icons::new(hwnd, MSG_ICONS), zones: vec![], settings: None, settings_dirty: false,
+            overlays: vec![], screens: win::screens(), hidden: false, peeking: false, modal: 0, refused, drag: None,
+            queue: VecDeque::new(), clicks: Default::default(), watches: vec![], listings: Default::default(), tip, fake_desktop,
+        };
+        APP.set(Some(app));
+        SetTimer(Some(hwnd), T_TICK, 300, None);
+        SetTimer(Some(hwnd), T_CLICK, 40, None);
+    }
+    dispatch(|a| {
+        a.tray(NIM_ADD);
+        a.restyle();
+        a.rebuild();
+        a.sync();
+    });
+    Ok(())
+}
+
+/// Rend à Windows ses icônes et enregistre. À appeler avant de quitter.
+pub fn stop() {
+    with(|a| {
+        a.native_icons(true);
+        a.tray(NIM_DELETE);
+        a.save();
+    });
+    let app = APP.take();
+    if let Some(h) = app.as_ref().map(|a| a.hwnd) {
+        drop(app);
+        unsafe { let _ = DestroyWindow(h); }
+    }
+}
+
+fn tool(hwnd: HWND, text: &mut [u16]) -> TTTOOLINFOW {
+    TTTOOLINFOW { cbSize: size_of::<TTTOOLINFOW>() as u32, uFlags: TTF_TRACK | TTF_ABSOLUTE, hwnd, uId: 1, lpszText: PWSTR(text.as_mut_ptr()), ..Default::default() }
+}
+
+impl App {
+    pub fn defer(&mut self, f: impl FnOnce() + 'static) {
+        self.queue.push_back(Box::new(f));
+    }
+
+    fn flush(&mut self) {
+        for i in 0..self.zones.len() {
+            if self.zones[i].dirty {
+                self.paint_zone(i);
+            }
+        }
+        if std::mem::take(&mut self.settings_dirty) {
+            self.paint_settings();
+        }
+    }
+
+    fn timer(&self, id: usize, ms: u32) {
+        unsafe { SetTimer(Some(self.hwnd), id, ms, None); }
+    }
+    pub fn save_soon(&self) {
+        self.timer(T_SAVE, 400);
+    }
+    pub fn sync_soon(&self) {
+        self.timer(T_SYNC, 300);
+    }
+    fn save(&mut self) {
+        if let Err(e) = self.store.save() {
+            self.defer(move || warn(&format!("Impossible d'enregistrer la configuration : {e}")));
+        }
+    }
+    /// À appeler après toute modification des zones ou des règles.
+    pub fn commit(&mut self) {
+        self.save_soon();
+        self.settings_dirty = true;
+    }
+
+    fn tray(&self, action: NOTIFY_ICON_MESSAGE) {
+        if self.fake_desktop.is_some() && cfg!(test) {
+            return;
+        }
+        unsafe {
+            let mut d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.hwnd, uID: 1,
+                                          uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP, uCallbackMessage: MSG_TRAY,
+                                          hIcon: LoadIconW(Some(win::instance()), PCWSTR(1 as _)).unwrap_or_default(), ..Default::default() };
+            APP_NAME.encode_utf16().enumerate().for_each(|(i, c)| d.szTip[i] = c);
+            let _ = Shell_NotifyIconW(action, &d);
+        }
+    }
+
+    pub fn show_tip(&mut self, text: &str) {
+        let (x, y) = win::cursor();
+        let mut utf: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        let t = tool(self.hwnd, &mut utf);
+        unsafe {
+            let p = Some(LPARAM(&t as *const _ as isize));
+            let _ = SetWindowTheme(self.tip, if self.store.settings.theme == "light" { w!("Explorer") } else { w!("DarkMode_Explorer") }, None);
+            SendMessageW(self.tip, TTM_UPDATETIPTEXTW, None, p);
+            SendMessageW(self.tip, TTM_TRACKPOSITION, None, Some(LPARAM(((y + 20) as isize) << 16 | ((x + 12) as isize & 0xffff))));
+            SendMessageW(self.tip, TTM_TRACKACTIVATE, Some(WPARAM(1)), p);
+        }
+    }
+    pub fn hide_tip(&mut self) {
+        let t = tool(self.hwnd, &mut [0]);
+        unsafe { SendMessageW(self.tip, TTM_TRACKACTIVATE, Some(WPARAM(0)), Some(LPARAM(&t as *const _ as isize))); }
+    }
+
+    // ------------------------------------------------------------ Bureau
+    pub fn desktop_dirs(&self) -> Vec<String> {
+        match &self.fake_desktop {
+            Some(d) => vec![d.clone()],
+            None => [FOLDERID_Desktop, FOLDERID_PublicDesktop].iter().filter_map(win::known_folder).filter(|d| Path::new(d).is_dir()).collect(),
+        }
+    }
+
+    pub fn desktop_items(&self) -> std::io::Result<Vec<String>> {
+        let mut v = if self.fake_desktop.is_some() { vec![] } else { win::visible_virtual_items() };
+        for d in self.desktop_dirs() {
+            v.extend(organizer::list_folder(&d)?);
+        }
+        Ok(v)
+    }
+
+    pub fn sync(&mut self) {
+        let Ok(items) = self.desktop_items() else {
+            self.timer(T_SYNC, 2000); // Bureau momentanément illisible : ne rien retirer
+            return;
+        };
+        let dirs = self.desktop_dirs();
+        let Store { zones, rules, settings, .. } = &mut self.store;
+        if organizer::reconcile(zones, rules, &items, &dirs, settings.hide_native) {
+            self.commit();
+        }
+        self.rebuild();
+    }
+
+    fn native_icons(&self, visible: bool) {
+        if self.fake_desktop.is_none() {
+            win::set_native_icons(visible);
+        }
+    }
+
+    fn tick(&mut self) {
+        self.native_icons(!(self.store.settings.hide_native || self.hidden));
+        if !self.hidden && !self.peeking {
+            win::keep_above_desktop(&self.handles());
+        }
+    }
+
+    pub fn watch_folders(&mut self) {
+        let mut want: HashSet<String> = self.desktop_dirs().into_iter().collect();
+        for w in &self.zones {
+            if let Some(z) = self.store.zone(&w.id).filter(|z| z.tab().is_portal()) {
+                want.insert(w.folder(z).to_string());
+            }
+        }
+        self.watches.retain(|w| want.remove(&w.path));
+        self.watches.extend(want.iter().filter_map(|p| Watch::new(p, self.hwnd, MSG_FILES)));
+    }
+
+    // ------------------------------------------------------------ fenêtres
+    pub fn handles(&self) -> Vec<HWND> {
+        self.zones.iter().map(|z| z.hwnd).collect()
+    }
+    pub fn work_areas(&self) -> Vec<Rect> {
+        self.screens.iter().map(|s| s.work).collect()
+    }
+    pub fn other_rects(&self, i: usize) -> Vec<Rect> {
+        self.zones.iter().enumerate().filter(|(n, _)| *n != i).map(|(_, z)| z.rect()).collect()
+    }
+
+    /// Aligne les fenêtres sur le modèle : crée, supprime et actualise.
+    pub fn rebuild(&mut self) {
+        let store = &self.store;
+        self.zones.retain(|w| store.zone(&w.id).is_some());
+        let missing: Vec<String> = store.zones.iter().map(|z| z.id.clone()).filter(|id| !self.zones.iter().any(|w| w.id == *id)).collect();
+        for id in missing {
+            let Some(w) = zone::create(&id) else { continue };
+            win::set_blur(w.hwnd, self.store.settings.blur);
+            self.zones.push(w);
+            let i = self.zones.len() - 1;
+            self.place(i);
+            self.paint_zone(i);
+            if !self.hidden {
+                unsafe { let _ = ShowWindow(self.zones[i].hwnd, SW_SHOWNOACTIVATE); }
+            }
+        }
+        (0..self.zones.len()).for_each(|i| self.refresh(i));
+        self.watch_folders();
+        self.tick();
+    }
+
+    pub fn refresh(&mut self, i: usize) {
+        let z = self.model(i);
+        let t = z.tab();
+        if t.is_portal() {
+            let (folder, out, hwnd) = (self.zones[i].folder(z).to_string(), self.listings.clone(), self.hwnd.0 as isize);
+            // Hors du fil d'interface : un partage réseau peut être lent.
+            std::thread::spawn(move || {
+                let v = organizer::list_folder(&folder).unwrap_or_default().iter().map(|p| entry(p)).collect();
+                out.lock().unwrap().push((folder, v));
+                unsafe { let _ = PostMessageW(Some(HWND(hwnd as _)), MSG_PORTAL, WPARAM(0), LPARAM(0)); }
+            });
+        } else {
+            let (v, sort) = (t.items.iter().map(|p| entry(p)).collect(), t.sort.clone());
+            self.zones[i].set_entries(v, &sort);
+        }
+        self.zones[i].dirty = true;
+    }
+
+    fn portals_ready(&mut self) {
+        let done = std::mem::take(&mut *self.listings.lock().unwrap());
+        for (folder, v) in done {
+            for i in 0..self.zones.len() {
+                let z = self.model(i);
+                if z.tab().is_portal() && self.zones[i].folder(z) == folder {
+                    let sort = if z.tab().sort == "manual" { "name".to_string() } else { z.tab().sort.clone() };
+                    self.zones[i].set_entries(v.clone(), &sort);
+                }
+            }
+        }
+    }
+
+    /// Applique les réglages d'apparence.
+    pub fn restyle(&mut self) {
+        let dark = self.store.settings.theme != "light";
+        win::dark_menus(dark);
+        for z in &mut self.zones {
+            win::set_blur(z.hwnd, self.store.settings.blur);
+            z.dirty = true;
+        }
+        if let Some(s) = &self.settings {
+            win::dark_titlebar(s.hwnd, dark);
+        }
+        self.commit();
+    }
+
+    pub fn set_hide_native(&mut self, on: bool) {
+        self.store.settings.hide_native = on;
+        self.commit();
+        self.sync();
+    }
+
+    pub fn toggle_hidden(&mut self) {
+        self.hidden = !self.hidden;
+        self.peeking = false;
+        for z in &self.zones {
+            unsafe { let _ = ShowWindow(z.hwnd, if self.hidden { SW_HIDE } else { SW_SHOWNOACTIVATE }); }
+        }
+        self.tick();
+    }
+
+    pub fn toggle_peek(&mut self) {
+        if self.hidden {
+            self.toggle_hidden();
+        }
+        self.peeking = !self.peeking;
+        if self.peeking { win::raise_topmost(&self.handles()) } else { self.tick() }
+    }
+
+    // ------------------------------------------------------------ zones
+    pub fn add_zone(&mut self, z: Zone) {
+        self.store.zones.push(z);
+        self.commit();
+        self.rebuild();
+    }
+
+    pub fn find_tab(&mut self, tab: &str) -> Option<&mut Tab> {
+        self.store.zones.iter_mut().flat_map(|z| z.tabs.iter_mut()).find(|t| t.id == tab)
+    }
+
+    pub fn remove_tab(&mut self, tab: &str) {
+        for z in &mut self.store.zones {
+            z.tabs.retain(|t| t.id != tab);
+            z.active = z.active.min(z.tabs.len().saturating_sub(1));
+        }
+        self.store.zones.retain(|z| !z.tabs.is_empty());
+        self.store.rules.retain(|r| r.tab_id != tab);
+        self.commit();
+        self.rebuild();
+        self.sync();
+    }
+
+    /// Ajoute les onglets de `from` à la zone `to`.
+    pub fn merge(&mut self, from: &str, to: &str) {
+        let Some(i) = self.store.zones.iter().position(|z| z.id == from).filter(|_| from != to && self.store.zone(to).is_some()) else { return };
+        let z = self.store.zones.remove(i);
+        let t = self.store.zone_mut(to).unwrap();
+        t.active = t.tabs.len();
+        t.tabs.extend(z.tabs);
+        self.commit();
+        self.rebuild();
+    }
+
+    pub fn detach(&mut self, zone: &str, tab: usize) {
+        let Some(z) = self.store.zone_mut(zone).filter(|z| z.tabs.len() > 1 && tab < z.tabs.len()) else { return };
+        let t = z.tabs.remove(tab);
+        z.active = z.active.min(z.tabs.len() - 1);
+        let new = Zone { x: z.x + 40, y: z.y + 40, w: z.w, h: z.h, accent: z.accent.clone(), tabs: vec![t], ..Default::default() };
+        self.add_zone(new);
+    }
+
+    pub fn organize(&mut self) {
+        let (Ok(items), Some(s)) = (self.desktop_items(), self.screens.iter().find(|s| s.primary).copied()) else { return };
+        self.store.take_snapshot("Avant rangement automatique", true);
+        let k = |v: i32| (v as f32 / s.scale) as i32;
+        let area = (s.full.x + k(s.work.x - s.full.x), s.full.y + k(s.work.y - s.full.y), k(s.work.w), k(s.work.h));
+        let (mut zones, rules) = organizer::auto_layout(&items, area, self.store.settings.icon_size);
+        for z in &mut self.store.zones {
+            z.tabs.retain(Tab::is_portal);
+            z.active = 0;
+        }
+        zones.extend(self.store.zones.drain(..).filter(|z| !z.tabs.is_empty()));
+        (self.store.zones, self.store.rules) = (zones, rules);
+        self.commit();
+        self.rebuild();
+    }
+
+    pub fn apply_rules(&mut self) {
+        let Ok(items) = self.desktop_items() else { return };
+        self.store.take_snapshot("Avant application des règles", true);
+        organizer::apply_rules(&mut self.store.zones, &self.store.rules, &items);
+        self.commit();
+        self.rebuild();
+    }
+
+    pub fn restore(&mut self, index: usize) {
+        let Some(s) = self.store.snapshots.get(index).cloned() else { return };
+        self.store.restore_snapshot(s);
+        self.commit();
+        self.zones.clear();
+        self.rebuild();
+        self.sync();
+    }
+
+    // ------------------------------------------------------------ éléments
+    /// Range des chemins dans un onglet, en les retirant de tous les autres.
+    pub fn assign(&mut self, paths: &[String], tab: &str, row: Option<usize>) {
+        let mut keys = HashSet::new();
+        let paths: Vec<String> = paths.iter().filter(|p| keys.insert(norm(p))).cloned().collect();
+        let Some(t) = self.find_tab(tab) else { return };
+        let row = row.unwrap_or(t.items.len()).min(t.items.len());
+        let row = row - t.items[..row].iter().filter(|p| keys.contains(&norm(p))).count();
+        static_tabs(&mut self.store.zones).for_each(|t| t.items.retain(|p| !keys.contains(&norm(p))));
+        self.find_tab(tab).unwrap().items.splice(row..row, paths);
+        self.commit();
+        self.rebuild();
+        self.sync_soon();
+    }
+
+    pub fn drop_paths(&mut self, i: usize, paths: Vec<String>, row: Option<usize>, copy: bool) {
+        self.zones[i].dirty = true;
+        let z = self.model(i);
+        let t = z.tab();
+        if !t.is_portal() {
+            let (id, row) = (t.id.clone(), row.filter(|_| t.sort == "manual"));
+            if !paths.is_empty() {
+                self.assign(&paths, &id, row);
+            }
+            return;
+        }
+        let folder = self.zones[i].folder(z).to_string();
+        let paths: Vec<String> = paths.into_iter()
+            .filter(|p| !is_virtual(p) && norm(parent(p)) != norm(&folder) && norm(p) != norm(&folder)).collect();
+        if paths.is_empty() {
+            return;
+        }
+        // Comme l'Explorateur : déplacer sur le même disque, copier sinon.
+        let drive = |p: &str| if p.starts_with("\\\\") { p.split('\\').take(4).collect::<Vec<_>>().join("\\").to_lowercase() }
+                              else { p.chars().take(2).collect::<String>().to_lowercase() };
+        let same = paths.iter().all(|p| drive(p) == drive(&folder));
+        win::file_operation(if same && !copy { FileOp::Move } else { FileOp::Copy }, &paths, &folder);
+    }
+
+    pub fn open_entry(&mut self, i: usize, e: Entry, verb: Option<&'static str>) {
+        if e.is_dir && verb.is_none() && self.model(i).tab().is_portal() {
+            self.navigate(i, e.path);
+            return;
+        }
+        if self.peeking && verb != Some("properties") {
+            self.toggle_peek();
+        }
+        self.defer(move || if !win::shell_execute(&e.path, verb) {
+            warn(&format!("Impossible d'ouvrir « {} ».", e.name));
+        });
+    }
+
+    pub fn rename(&mut self, e: &Entry, name: &str) -> std::result::Result<(), String> {
+        let ext = organizer::file_name(&e.path).strip_prefix(e.name.as_str()).unwrap_or("");
+        let new = format!("{}\\{name}{ext}", parent(&e.path).trim_end_matches('\\'));
+        if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
+            return Err("caractère interdit dans le nom".into());
+        }
+        if Path::new(&new).exists() && norm(&new) != norm(&e.path) {
+            return Err("ce nom est déjà utilisé".into());
+        }
+        std::fs::rename(&e.path, &new).map_err(|e| e.to_string())?;
+        let old = norm(&e.path);
+        static_tabs(&mut self.store.zones).flat_map(|t| t.items.iter_mut()).filter(|p| norm(p) == old).for_each(|p| *p = new.clone());
+        self.commit();
+        self.sync();
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------- actions avec dialogue
+pub fn new_portal(zone: Option<String>) {
+    let Some(folder) = modal(win::pick_folder) else { return };
+    dispatch(|a| {
+        let tab = Tab { kind: "portal".into(), sort: "name".into(), path: folder.clone(), ..Tab::named(&organizer::display_name(&folder)) };
+        match zone.and_then(|id| a.store.zone_mut(&id)) {
+            Some(z) => {
+                z.tabs.push(tab);
+                z.active = z.tabs.len() - 1;
+                a.commit();
+                a.rebuild();
+            }
+            None => {
+                let n = 30 * (a.store.zones.len() as i32 % 8);
+                a.add_zone(Zone { x: 120 + n, y: 120 + n, w: 420, h: 340, tabs: vec![tab], ..Default::default() });
+            }
+        }
+    });
+}
+
+pub fn confirm_remove(tab: String) {
+    let Some(Some((t, native))) = with(|a| { let n = a.store.settings.hide_native; a.find_tab(&tab).map(|t| (t.clone(), n)) }) else { return };
+    let mut text = format!("Supprimer « {} » ?\n\nAucun fichier n'est effacé.", t.title);
+    if !t.is_portal() && !t.items.is_empty() {
+        text += if native { " Les éléments du Bureau rejoindront une autre zone." } else { " Ils restent sur le Bureau." };
+    }
+    if confirm("Supprimer", &text, "Supprimer") {
+        dispatch(|a| a.remove_tab(&tab));
+    }
+}
+
+fn rename_tab(tab: String) {
+    let Some(Some(old)) = with(|a| a.find_tab(&tab).map(|t| t.title.clone())) else { return };
+    if let Some(n) = ask("Renommer", "Nouveau nom", &old) {
+        dispatch(|a| {
+            if let Some(t) = a.find_tab(&tab) {
+                t.title = n;
+            }
+            a.zones.iter_mut().for_each(|z| z.dirty = true);
+            a.commit();
+        });
+    }
+}
+
+pub fn quit() {
+    unsafe { PostQuitMessage(0) }
+}
+
+fn tray_menu() {
+    let Some((peek, hidden)) = with(|a| (a.peeking, a.hidden)) else { return };
+    let m = Menu::new();
+    m.item("Tracer une zone…", || dispatch(App::draw_zone));
+    m.item("Afficher un dossier dans une zone…", || new_portal(None));
+    m.separator();
+    m.check("Zones au premier plan\tCtrl+Alt+P", peek, || dispatch(App::toggle_peek));
+    m.check("Masquer les zones\tCtrl+Alt+H", hidden, || dispatch(App::toggle_hidden));
+    m.separator();
+    m.item("Réglages…", || dispatch(App::open_settings));
+    m.item("Quitter", quit);
+    m.popup(win::cursor());
+}
+
+pub fn zone_menu(id: &str, tab: usize, pos: (i32, i32)) {
+    let Some(Some((z, others, folder))) = with(|a| {
+        let i = a.zones.iter().position(|z| z.id == id)?;
+        let z = a.model(i).clone();
+        let folder = if tab == z.active { a.zones[i].folder(&z).to_string() } else { z.tabs.get(tab)?.path.clone() };
+        let others: Vec<(String, String)> = a.store.zones.iter().filter(|o| o.id != id).map(|o| (o.id.clone(), o.tab().title.clone())).collect();
+        Some((z, others, folder))
+    }) else { return };
+    let t = z.tabs[tab].clone();
+    let (zid, tid) = (z.id.clone(), t.id.clone());
+    // Modifie l'onglet ou la zone, puis actualise.
+    let on_tab = |f: Box<dyn FnOnce(&mut Tab)>| { let tid = tid.clone(); move || dispatch(|a| { if let Some(t) = a.find_tab(&tid) { f(t) } a.commit(); a.rebuild(); }) };
+    let on_zone = |f: Box<dyn FnOnce(&mut Zone)>| { let zid = zid.clone(); move || dispatch(|a| { if let Some(z) = a.store.zone_mut(&zid) { f(z) } a.commit(); a.rebuild(); }) };
+    let m = Menu::new();
+    m.item("Renommer…", { let t = tid.clone(); || rename_tab(t) });
+    if t.is_portal() {
+        m.item("Ouvrir dans l'Explorateur", move || { win::shell_execute(&folder, None); });
+    }
+    let s = m.sub("Affichage");
+    for (v, l) in [("icons", "Icônes"), ("list", "Liste")] {
+        s.radio(l, t.view == v, on_tab(Box::new(move |t| t.view = v.into())));
+    }
+    let s = m.sub("Trier par");
+    for (v, l) in &SORTS[t.is_portal() as usize..] {
+        s.radio(l, t.sort == *v, on_tab(Box::new(move |t| t.sort = v.to_string())));
+    }
+    let s = m.sub("Couleur");
+    for (v, l) in [("", "Couleur générale")].iter().chain(&ACCENTS) {
+        s.radio(l, z.accent == *v, on_zone(Box::new(move |z| z.accent = v.to_string())));
+    }
+    m.check("Verrouiller la position", z.locked, on_zone(Box::new(|z| z.locked = !z.locked)));
+    if !t.is_portal() {
+        let (tid, on) = (tid.clone(), !t.catch_all);
+        m.check("Recevoir les éléments non classés", t.catch_all, move || dispatch(|a| {
+            static_tabs(&mut a.store.zones).for_each(|t| t.catch_all = on && t.id == tid);
+            a.commit();
+        }));
+    }
+    m.separator();
+    m.item("Ajouter un onglet…", {
+        let zid = zid.clone();
+        move || if let Some(n) = ask("Nouvel onglet", "Nom de l'onglet", "Nouvel onglet") {
+            dispatch(|a| {
+                if let Some(z) = a.store.zone_mut(&zid) {
+                    z.tabs.push(Tab::named(&n));
+                    z.active = z.tabs.len() - 1;
+                }
+                a.commit();
+                a.rebuild();
+            });
+        }
+    });
+    m.item("Ajouter un dossier en onglet…", { let z = zid.clone(); || new_portal(Some(z)) });
+    if !others.is_empty() {
+        let s = m.sub("Fusionner avec");
+        for (o, title) in others {
+            let zid = zid.clone();
+            s.item(&title, move || dispatch(|a| a.merge(&zid, &o)));
+        }
+    }
+    let several = z.tabs.len() > 1;
+    if several {
+        let zid = zid.clone();
+        m.item("Détacher cet onglet", move || dispatch(|a| a.detach(&zid, tab)));
+    }
+    m.separator();
+    m.item("Tracer une nouvelle zone…", || dispatch(App::draw_zone));
+    m.item("Réglages…", || dispatch(App::open_settings));
+    m.item(if several { "Supprimer cet onglet…" } else { "Supprimer la zone…" }, move || confirm_remove(tid));
+    m.popup(pos);
+}
+
+pub fn item_menu(id: &str, pos: (i32, i32)) {
+    let Some(Some((sel, tab, targets, dirs))) = with(|a| {
+        let i = a.zones.iter().position(|z| z.id == id)?;
+        let tab = a.model(i).tab().clone();
+        let targets: Vec<(String, String)> = static_tabs(&mut a.store.zones).filter(|t| t.id != tab.id).map(|t| (t.id.clone(), t.title.clone())).collect();
+        let dirs: Vec<String> = a.desktop_dirs().iter().map(|d| norm(d)).collect();
+        Some((a.zones[i].selected(), tab, targets, dirs))
+    }) else { return };
+    let Some(first) = sel.first().cloned() else { return };
+    let one = sel.len() == 1;
+    let real: Vec<String> = sel.iter().filter(|e| !is_virtual(&e.path)).map(|e| e.path.clone()).collect();
+    let all: Vec<String> = sel.iter().map(|e| e.path.clone()).collect();
+    let open = |entries: Vec<Entry>, verb: Option<&'static str>| {
+        let id = id.to_string();
+        move || dispatch(|a| for e in entries {
+            if let Some(i) = a.zones.iter().position(|z| z.id == id) {
+                a.open_entry(i, e, verb);
+            }
+        })
+    };
+    let m = Menu::new();
+    m.item("Ouvrir", open(sel.clone(), None));
+    if one && first.path == organizer::RECYCLE_BIN {
+        m.item("Vider la corbeille…", win::empty_recycle_bin);
+    }
+    if one && !real.is_empty() {
+        if ["exe", "lnk", "bat", "cmd", "msi"].contains(&organizer::extension(&first.path).as_str()) {
+            m.item("Exécuter en tant qu'administrateur", open(sel.clone(), Some("runas")));
+        }
+        let p = first.path.clone();
+        m.item("Afficher dans l'Explorateur", move || win::show_in_explorer(&p));
+    }
+    if !tab.is_portal() {
+        if !targets.is_empty() {
+            let s = m.sub("Ranger dans");
+            for (t, title) in targets {
+                let all = all.clone();
+                s.item(&title, move || dispatch(|a| a.assign(&all, &t, None)));
+            }
+        }
+        if !real.is_empty() && real.iter().all(|p| !dirs.contains(&norm(parent(p)))) {
+            let (real, tid) = (real.clone(), tab.id.clone());
+            m.item("Retirer de la zone", move || dispatch(|a| {
+                if let Some(t) = a.find_tab(&tid) {
+                    t.items.retain(|p| !real.contains(p));
+                }
+                a.commit();
+                a.rebuild();
+            }));
+        }
+    }
+    if real.len() == sel.len() {
+        m.separator();
+        let text = real.join("\r\n");
+        m.item("Copier le chemin", move || win::copy_text(&text));
+        if one {
+            let e = first.clone();
+            m.item("Renommer…", move || {
+                let Some(n) = ask("Renommer", "Nouveau nom", &e.name).filter(|n| *n != e.name) else { return };
+                let mut error = None;
+                dispatch(|a| error = a.rename(&e, &n).err());
+                if let Some(e) = error {
+                    warn(&format!("Renommage impossible : {e}."));
+                }
+            });
+        }
+        m.item("Mettre à la corbeille", move || { win::file_operation(FileOp::Recycle, &real, ""); });
+        if one {
+            m.separator();
+            m.item("Propriétés", open(vec![first], Some("properties")));
+        }
+    }
+    m.popup(pos);
+}
+
+unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_TIMER => {
+            if matches!(wp.0, T_SAVE | T_SYNC | T_SCREENS) {
+                let _ = KillTimer(Some(h), wp.0);
+            }
+            dispatch(|a| match wp.0 {
+                T_TICK => a.tick(),
+                T_CLICK => if a.store.settings.dblclick_hide && a.modal == 0 && a.clicks.poll() { a.toggle_hidden() },
+                T_SAVE => a.save(),
+                T_SYNC => a.sync(),
+                _ => {
+                    a.screens = win::screens();
+                    (0..a.zones.len()).for_each(|i| a.place(i));
+                }
+            });
+        }
+        WM_HOTKEY => dispatch(|a| if wp.0 == 1 { a.toggle_peek() } else { a.toggle_hidden() }),
+        MSG_FILES => { SetTimer(Some(h), T_SYNC, 300, None); }
+        MSG_ICONS => dispatch(|a| {
+            let App { icons, gfx, zones, .. } = a;
+            let ready = icons.collect(gfx);
+            zones.iter_mut().filter(|z| z.entries.iter().any(|e| ready.contains(&e.path))).for_each(|z| z.dirty = true);
+        }),
+        MSG_PORTAL => dispatch(App::portals_ready),
+        MSG_TRAY => match lp.0 as u32 & 0xffff {
+            WM_LBUTTONUP => dispatch(App::open_settings),
+            WM_RBUTTONUP => tray_menu(),
+            _ => {}
+        },
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => { SetTimer(Some(h), T_SCREENS, 500, None); }
+        WM_ENDSESSION if wp.0 != 0 => { with(App::save); }
+        WM_CLOSE => quit(),
+        _ if msg == win::show_message() => dispatch(App::open_settings),
+        // Explorer vient de redémarrer.
+        _ if msg == RegisterWindowMessageW(w!("TaskbarCreated")) => dispatch(|a| { a.tray(NIM_ADD); a.sync_soon(); }),
+        _ => return DefWindowProcW(h, msg, wp, lp),
+    }
+    LRESULT(0)
+}
+

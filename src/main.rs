@@ -1,0 +1,64 @@
+//! Parcelles : organisez le Bureau de Windows en zones.
+//!
+//! CHANGELOG
+//! ---------
+//! 1.0.0 (31/12/2026 13:44)
+//!   - Réécriture complète en Rust (Win32 et Direct2D), mêmes fonctions et même
+//!     configuration que la version Python d'origine, conservée dans l'historique Git.
+//!   - Zones translucides sur le Bureau : déplacement, redimensionnement, aimantation, repli.
+//!   - Onglets : ajout, fusion et détachement de zones.
+//!   - Zones « dossier » affichant en direct le contenu d'un dossier, avec navigation.
+//!   - Rangement automatique par type, règles personnalisées, dispositions enregistrées.
+//!   - Double-clic sur le Bureau pour tout masquer, raccourcis Ctrl+Alt+P et Ctrl+Alt+H.
+//!   - Thèmes sombre et clair, couleurs, opacité, flou, taille des icônes.
+#![windows_subsystem = "windows"]
+
+mod app;
+mod config;
+mod dialogs;
+mod dnd;
+mod geometry;
+mod gfx;
+mod icons;
+mod menu;
+mod organizer;
+mod overlay;
+mod settings;
+#[cfg(test)]
+mod tests;
+mod win;
+mod zone;
+
+use std::path::PathBuf;
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+fn main() -> windows::core::Result<()> {
+    // Dossiers de remplacement, pour essayer sans toucher au vrai Bureau.
+    let home = std::env::var("PARCELLES_HOME").ok();
+    let desktop = std::env::var("PARCELLES_DESKTOP").ok();
+    if !win::single_instance(if home.is_some() { ".essai" } else { "" }) {
+        win::wake_other_instance();
+        return Ok(());
+    }
+    // Filet de sécurité : ne jamais laisser le Bureau sans icônes après une panne.
+    std::panic::set_hook(Box::new(|_| win::set_native_icons(true)));
+    unsafe { OleInitialize(None)? };
+    let folder = home.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join(config::APP_NAME));
+    app::start(config::Store::open(&folder), desktop)?;
+    app::dispatch(|a| if !a.store.settings.welcomed {
+        a.store.settings.welcomed = true;
+        a.commit();
+        a.open_settings();
+    });
+    unsafe {
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+    app::stop();
+    unsafe { OleUninitialize() };
+    Ok(())
+}
