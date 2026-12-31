@@ -28,6 +28,10 @@ impl Temp {
     fn path(&self, n: &str) -> String {
         format!("{}\\{n}", self.desk())
     }
+    /// Emplacement d'un fichier une fois rangé dans une zone.
+    fn filed(&self, n: &str) -> String {
+        format!("{}\\Fichiers\\{n}", self.0.display())
+    }
     fn list(&self) -> Vec<String> {
         o::list_folder(&self.desk()).unwrap()
     }
@@ -277,6 +281,7 @@ fn assign_reorders_and_moves() {
     dispatch(|s| s.add_zone(one(vec![a, b])));
     let p = ["a.pdf", "b.txt", "c.png"].map(|n| u.t.path(n));
     dispatch(|s| s.assign(&p, &ia, None));
+    let p = ["a.pdf", "b.txt", "c.png"].map(|n| u.t.filed(n));
     dispatch(|s| s.assign(&p[..1], &ia, Some(3)));
     assert_eq!(get(|s| s.find_tab(&ia).unwrap().items.clone()), [p[1].clone(), p[2].clone(), p[0].clone()]);
     dispatch(|s| s.assign(&p[2..], &ib, None));
@@ -293,7 +298,7 @@ fn drop_never_reports_move() {
     dispatch(|a| a.add_zone(one(vec![Tab::default()])));
     dispatch(|a| a.drop_paths(0, vec![u.t.path("a.pdf")], None, false));
     assert_eq!(get(|a| a.zones[0].entries.len()), 1);
-    assert!(std::path::Path::new(&u.t.path("a.pdf")).exists());
+    assert!(std::path::Path::new(&u.t.filed("a.pdf")).exists());
 }
 
 #[test]
@@ -315,7 +320,7 @@ fn portal_navigation_and_real_move() {
 
 #[test]
 fn merge_detach_remove_restore() {
-    let u = ui();
+    let _u = ui();
     dispatch(App::organize);
     let (n, before) = get(|a| (a.zones.len(), all(&mut a.store.zones)));
     let (x, y) = get(|a| (a.store.zones[0].id.clone(), a.store.zones[1].id.clone()));
@@ -327,7 +332,9 @@ fn merge_detach_remove_restore() {
     let tabs: Vec<String> = get(|a| a.store.zones.iter().map(|z| z.tab().id.clone()).collect());
     tabs.iter().for_each(|t| dispatch(|a| a.remove_tab(t)));
     // Rien ne disparaît quand les icônes de Windows sont masquées.
-    assert_eq!(get(|a| all(&mut a.store.zones)), sorted(u.t.list()));
+    let shown = get(|a| all(&mut a.store.zones));
+    assert_eq!(sorted(names(&shown)), ["a.pdf", "b.txt", "c.png", "d.zzz", "dossier"]);
+    assert!(shown.iter().all(|p| std::path::Path::new(p).exists()));
     dispatch(|a| a.restore(0));
     assert!(get(|a| a.zones.len() == a.store.zones.len()));
 }
@@ -339,10 +346,10 @@ fn rename_keeps_place() {
     let id = t.id.clone();
     dispatch(|a| a.add_zone(one(vec![t])));
     dispatch(|a| a.assign(&[u.t.path("a.pdf"), u.t.path("b.txt")], &id, None));
-    let e = zone::entry(&u.t.path("a.pdf"));
+    let e = zone::entry(&u.t.filed("a.pdf"));
     assert!(get(|a| a.rename(&e, "x/y")).is_err() && get(|a| a.rename(&e, "b.txt")).is_err());
     dispatch(|a| a.rename(&e, "z.pdf").unwrap());
-    assert_eq!(get(|a| a.find_tab(&id).unwrap().items.clone()), [u.t.path("z.pdf"), u.t.path("b.txt")]);
+    assert_eq!(get(|a| a.find_tab(&id).unwrap().items.clone()), [u.t.filed("z.pdf"), u.t.filed("b.txt")]);
 }
 
 #[test]
@@ -461,12 +468,12 @@ fn ole_drop_from_explorer_and_between_zones() {
     dispatch(|s| s.add_zone(Zone { x: 50, y: 50, ..one(vec![a]) }));
     dispatch(|s| s.add_zone(Zone { x: 500, y: 50, ..one(vec![b]) }));
     assert_eq!(ole_drop(&[u.t.path("b.txt")], 1, (0.5, 0.6)), DROPEFFECT_COPY);
-    dispatch(|s| s.drag = Some(vec![u.t.path("a.pdf")]));
-    ole_drop(&[u.t.path("a.pdf")], 1, (0.5, 0.9));
+    dispatch(|s| s.drag = Some(vec![u.t.filed("a.pdf")]));
+    ole_drop(&[u.t.filed("a.pdf")], 1, (0.5, 0.9));
     dispatch(|s| s.drag = None);
-    assert_eq!(get(|s| s.model(0).tab().items.clone()), [u.t.path("c.png")]);
-    assert_eq!(get(|s| s.model(1).tab().items.clone()), [u.t.path("b.txt"), u.t.path("a.pdf")]);
-    assert!(std::path::Path::new(&u.t.path("a.pdf")).exists() && get(|s| s.zones[1].drop_row.is_none()));
+    assert_eq!(get(|s| s.model(0).tab().items.clone()), [u.t.filed("c.png")]);
+    assert_eq!(get(|s| s.model(1).tab().items.clone()), [u.t.filed("b.txt"), u.t.filed("a.pdf")]);
+    assert!(std::path::Path::new(&u.t.filed("a.pdf")).exists() && get(|s| s.zones[1].drop_row.is_none()));
 }
 
 /// Enregistre le rendu des réglages dans le dossier PARCELLES_RENDU.
@@ -507,8 +514,8 @@ fn shortcuts_leave_desktop_and_come_back() {
         a.add_zone(one(vec![other]));
         a.assign(&[u.t.path("x.lnk"), u.t.path("a.pdf"), u.t.path("y.url")], &id, None);
     });
-    // Transférés, dans l'ordre choisi ; le document reste à sa place.
-    assert_eq!(names(&u.t.list()), ["a.pdf", "b.txt", "c.png", "d.zzz", "dossier"]);
+    // Transférés, dans l'ordre choisi ; le document rejoint le dossier des fichiers.
+    assert_eq!(names(&u.t.list()), ["b.txt", "c.png", "d.zzz", "dossier"]);
     assert_eq!(names(&get(|a| a.find_tab(&id).unwrap().items.clone())), ["x.lnk", "a.pdf", "y.url"]);
     // Passer d'une zone à l'autre ne les ramène pas sur le Bureau.
     dispatch(|a| a.assign(&[format!("{reserve}\\y.url")], &oid, None));
@@ -562,4 +569,74 @@ fn shortcuts_survive_lost_config_and_snapshots() {
     let tabs: Vec<String> = get(|a| a.store.zones.iter().map(|z| z.tab().id.clone()).collect());
     tabs.iter().for_each(|t| dispatch(|a| a.remove_tab(t)));
     assert!(wait(|a| all(&mut a.store.zones).iter().any(|p| p.ends_with("x.lnk"))));
+}
+
+fn exists(p: &str) -> bool {
+    std::path::Path::new(p).exists()
+}
+
+#[test]
+fn files_leave_desktop_and_come_back() {
+    let u = ui();
+    std::fs::write(u.t.path("a.pdf"), "contenu").unwrap();
+    std::fs::create_dir_all(u.t.filed("")).unwrap();
+    std::fs::write(u.t.filed("b.txt"), "déjà là").unwrap();
+    dispatch(App::organize);
+    // Les dossiers restent, rien n'est écrasé.
+    assert_eq!(names(&u.t.list()), ["dossier"]);
+    assert_eq!(std::fs::read_to_string(u.t.filed("a.pdf")).unwrap(), "contenu");
+    assert_eq!(std::fs::read_to_string(u.t.filed("b.txt")).unwrap(), "déjà là");
+    assert_eq!(std::fs::read_to_string(u.t.filed("b (2).txt")).unwrap(), "x");
+    // Ranger de nouveau ne change rien.
+    let before = get(|a| all(&mut a.store.zones));
+    dispatch(App::organize);
+    assert_eq!(get(|a| all(&mut a.store.zones)), before);
+    // Retiré d'une zone, le fichier revient sur le Bureau et y reste.
+    dispatch(|a| {
+        o::static_tabs(&mut a.store.zones).for_each(|t| t.items.retain(|p| !p.ends_with("a.pdf")));
+        a.sync();
+        a.sync();
+    });
+    assert!(exists(&u.t.path("a.pdf")) && !exists(&u.t.filed("a.pdf")));
+}
+
+#[test]
+fn own_files_stay_in_documents() {
+    let u = ui();
+    dispatch(App::organize);
+    // Configuration perdue : les fichiers restent dans le dossier visible de l'utilisateur.
+    dispatch(|a| {
+        (a.store.zones, a.store.rules, a.store.moved) = (vec![], vec![], vec![]);
+        a.sync();
+    });
+    assert!(exists(&u.t.filed("a.pdf")) && !exists(&u.t.path("a.pdf")));
+    // Un nouveau rangement les retrouve, et un fichier déposé dans ce dossier rejoint les zones.
+    dispatch(App::organize);
+    std::fs::write(u.t.filed("perso.pdf"), "x").unwrap();
+    dispatch(App::sync);
+    let v = names(&get(|a| all(&mut a.store.zones)));
+    assert!(v.contains(&"a.pdf".into()) && v.contains(&"perso.pdf".into()));
+}
+
+#[test]
+fn new_and_open_files_wait() {
+    use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+    let u = ui();
+    dispatch(App::organize);
+    let new = u.t.path("nouveau.docx");
+    std::fs::write(&new, "x").unwrap();
+    dispatch(App::sync);
+    // Rangé dans sa zone, mais pas déplacé pendant que l'utilisateur le nomme encore.
+    assert!(exists(&new) && get(|a| all(&mut a.store.zones)).contains(&new));
+    let old = std::time::SystemTime::now() - Duration::from_secs(600);
+    let f = std::fs::File::options().write(true).open(&new).unwrap();
+    f.set_times(std::fs::FileTimes::new().set_created(old).set_modified(old)).unwrap();
+    drop(f);
+    // Ouvert sans partage, comme le fait Excel : il reste en place, puis suit une fois fermé.
+    let lock = std::fs::File::options().read(true).share_mode(1).open(&new).unwrap();
+    dispatch(App::sync);
+    assert!(exists(&new) && get(|a| all(&mut a.store.zones)).contains(&new));
+    drop(lock);
+    dispatch(App::sync);
+    assert!(!exists(&new) && get(|a| all(&mut a.store.zones)).contains(&u.t.filed("nouveau.docx")));
 }

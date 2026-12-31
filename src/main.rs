@@ -2,6 +2,11 @@
 //!
 //! CHANGELOG
 //! ---------
+//! 1.2.0 (31/12/2026 14:37)
+//!   - Les fichiers placés dans une zone quittent le Bureau pour « Documents\Parcelles »,
+//!     sans jamais écraser un homonyme, et y reviennent quand on les retire de la zone.
+//!   - Les fichiers tout juste créés ou ouverts dans un logiciel sont déplacés plus tard.
+//!   - « Ranger » ne propose plus de masquer les icônes de Windows : il n'y a plus de doublons.
 //! 1.1.1 (31/12/2026 14:28)
 //!   - Rangement automatique par usage : programmes et documents répartis en onglets
 //!     (Jeux, Dev et IA, Internet, PDF, Tableurs…), triés par nom ; petites catégories regroupées.

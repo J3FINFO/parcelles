@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const APP_NAME: &str = "Parcelles";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const BUILD_DATE: &str = "31/12/2026 14:28";
+pub const BUILD_DATE: &str = "31/12/2026 14:37";
 pub const ACCENTS: [(&str, &str); 8] = [
     ("#8DBF67", "Mousse"), ("#4FB3A5", "Lagune"), ("#5C9DE0", "Ciel"), ("#A58BE0", "Lavande"),
     ("#DE7FA7", "Rose"), ("#E2725B", "Brique"), ("#E3A94B", "Ocre"), ("#A9B0A6", "Pierre"),
@@ -136,6 +136,7 @@ struct Data {
     zones: Vec<Zone>,
     rules: Vec<Rule>,
     free: Vec<String>,
+    moved: Vec<String>,
     snapshots: Vec<Snapshot>,
 }
 
@@ -146,6 +147,8 @@ pub struct Store {
     pub rules: Vec<Rule>,
     /// Éléments remis exprès sur le Bureau : les règles ne les reprennent pas.
     pub free: Vec<String>,
+    /// Fichiers transférés du Bureau vers « Documents\Parcelles ».
+    pub moved: Vec<String>,
     pub snapshots: Vec<Snapshot>,
 }
 
@@ -165,7 +168,7 @@ impl Store {
         data.settings.icon_size = data.settings.icon_size.clamp(24, 96);
         data.settings.opacity = data.settings.opacity.clamp(0, 100);
         data.zones.iter_mut().for_each(Zone::repair);
-        Store { file, settings: data.settings, zones: data.zones, rules: data.rules, free: data.free,
+        Store { file, settings: data.settings, zones: data.zones, rules: data.rules, free: data.free, moved: data.moved,
                 snapshots: data.snapshots }
     }
 
@@ -176,7 +179,7 @@ impl Store {
 
     pub fn save(&self) -> std::io::Result<()> {
         let data = Data { settings: self.settings.clone(), zones: self.zones.clone(),
-                          rules: self.rules.clone(), free: self.free.clone(),
+                          rules: self.rules.clone(), free: self.free.clone(), moved: self.moved.clone(),
                           snapshots: self.snapshots.clone() };
         if let Some(p) = self.file.parent() {
             std::fs::create_dir_all(p)?;

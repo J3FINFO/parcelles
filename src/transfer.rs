@@ -1,4 +1,7 @@
-//! Transfert des raccourcis entre le Bureau et la réserve de Parcelles.
+//! Transfert des raccourcis et des fichiers entre le Bureau et les dossiers de Parcelles.
+//!
+//! Les fichiers placés dans une zone vont dans « Documents\\Parcelles ». Ce dossier est aussi celui
+//! de l'utilisateur : seuls les fichiers passés par une zone (liste `moved`) retournent sur le Bureau.
 //!
 //! Un raccourci placé dans une zone quitte réellement le Bureau pour la réserve. À l'inverse,
 //! tout raccourci de la réserve qui n'appartient plus à aucune zone retourne sur le Bureau :
@@ -8,6 +11,10 @@ use crate::organizer::{extension, file_name, list_folder, norm, parent, static_t
 use std::collections::HashSet;
 use std::io::{Error, ErrorKind, Result};
 use std::path::Path;
+use std::time::Duration;
+
+/// Un fichier tout juste créé est peut-être encore en cours de nommage ou de téléchargement.
+const SETTLE: Duration = Duration::from_secs(60);
 
 pub fn is_shortcut(p: &str) -> bool {
     matches!(extension(p).as_str(), "lnk" | "url")
@@ -18,7 +25,7 @@ fn move_into(from: &str, dir: &str) -> Result<String> {
     let name = Path::new(file_name(from));
     let (stem, ext) = (name.file_stem().unwrap_or_default().to_string_lossy(), name.extension().unwrap_or_default().to_string_lossy());
     for n in 1..1000 {
-        let to = if n == 1 { format!("{dir}\\{}", file_name(from)) } else { format!("{dir}\\{stem} ({n}).{ext}") };
+        let to = if n == 1 { format!("{dir}\\{}", file_name(from)) } else { format!("{dir}\\{stem} ({n}){}{ext}", if ext.is_empty() { "" } else { "." }) };
         if Path::new(&to).exists() {
             continue;
         }
@@ -38,24 +45,74 @@ fn move_into(from: &str, dir: &str) -> Result<String> {
     Err(Error::other("aucun nom libre"))
 }
 
-/// Range dans la réserve les raccourcis du Bureau présents dans une zone.
-/// Renvoie (nombre transféré, noms refusés par Windows) ; ces derniers restent de simples références.
-pub fn collect(zones: &mut [Zone], desktop_dirs: &[String], reserve: &str) -> (usize, Vec<String>) {
+fn is_partial(p: &str) -> bool {
+    matches!(extension(p).as_str(), "crdownload" | "part" | "partial" | "download" | "tmp")
+}
+
+fn is_recent(p: &str) -> bool {
+    let Ok(m) = std::fs::metadata(p) else { return true };
+    // Une date dans le futur ne doit pas bloquer le transfert : elle compte comme ancienne.
+    [m.created(), m.modified()].into_iter().flatten().any(|t| t.elapsed().is_ok_and(|d| d < SETTLE))
+}
+
+#[derive(Default)]
+pub struct Collected {
+    pub moved: usize,
+    /// Noms refusés par Windows (protégés ou ouverts) : ils restent de simples références.
+    pub refused: Vec<String>,
+    /// Des fichiers trop récents attendent un prochain passage.
+    pub waiting: bool,
+}
+
+/// Transfère les éléments du Bureau présents dans une zone : raccourcis vers `reserve`, fichiers vers `files`.
+/// `now` : l'utilisateur vient de le demander, ne pas attendre que les fichiers récents se stabilisent.
+pub fn collect(zones: &mut [Zone], desktop_dirs: &[String], reserve: &str, files: Option<&str>, now: bool) -> Collected {
     let dirs: HashSet<String> = desktop_dirs.iter().map(|d| norm(d)).collect();
-    let (mut moved, mut refused) = (0, vec![]);
+    let mut out = Collected::default();
     for p in static_tabs(zones).flat_map(|t| t.items.iter_mut()) {
-        if !is_shortcut(p) || !dirs.contains(&norm(parent(p))) || !Path::new(p.as_str()).is_file() {
+        if !dirs.contains(&norm(parent(p))) || !Path::new(p.as_str()).is_file() {
             continue;
         }
-        match std::fs::create_dir_all(reserve).and_then(|_| move_into(p, reserve)) {
+        let Some(dir) = (if is_shortcut(p) { Some(reserve) } else { files }) else { continue };
+        if !is_shortcut(p) && (is_partial(p) || !now && is_recent(p)) {
+            out.waiting = true;
+            continue;
+        }
+        match std::fs::create_dir_all(dir).and_then(|_| move_into(p, dir)) {
             Ok(to) => {
                 *p = to;
-                moved += 1;
+                out.moved += 1;
             }
-            Err(_) => refused.push(crate::organizer::display_name(p)),
+            Err(_) => out.refused.push(crate::organizer::display_name(p)),
         }
     }
-    (moved, refused)
+    out
+}
+
+fn placed(zones: &mut [Zone]) -> HashSet<String> {
+    static_tabs(zones).flat_map(|t| t.items.iter()).map(|p| norm(p)).collect()
+}
+
+/// Rend au Bureau les fichiers transférés qui ne sont plus dans aucune zone.
+pub fn release_files(zones: &mut [Zone], moved: &[String], desktop: &str) -> Vec<String> {
+    let used = placed(zones);
+    moved.iter().filter(|p| !used.contains(&norm(p)) && Path::new(p.as_str()).is_file())
+        .filter_map(|p| move_into(p, desktop).ok()).collect()
+}
+
+/// Fichiers de `files` absents des zones et jamais transférés : renommés ou déposés là par l'utilisateur.
+pub fn newcomers(zones: &mut [Zone], moved: &[String], files: &str) -> Vec<String> {
+    let mut known = placed(zones);
+    known.extend(moved.iter().map(|p| norm(p)));
+    list_folder(files).unwrap_or_default().into_iter()
+        .filter(|p| !known.contains(&norm(p)) && !is_partial(p) && Path::new(p).is_file()).collect()
+}
+
+/// Met à jour la liste des fichiers transférés : ceux des zones, et ceux qui n'ont pas encore pu être rendus.
+pub fn tracked(zones: &mut [Zone], moved: &[String], files: &str) -> Vec<String> {
+    let used = placed(zones);
+    static_tabs(zones).flat_map(|t| t.items.iter()).filter(|p| norm(parent(p)) == norm(files))
+        .chain(moved.iter().filter(|p| !used.contains(&norm(p)) && Path::new(p.as_str()).exists())).cloned().collect()
 }
 
 /// Rend au Bureau les raccourcis de la réserve qui ne sont plus dans aucune zone.
@@ -65,10 +122,10 @@ pub fn release(zones: &mut [Zone], desktop: &str, reserve: &str) -> Vec<String> 
         .filter_map(|p| move_into(p, desktop).ok()).collect()
 }
 
-/// Après la restauration d'une disposition : retrouve les raccourcis qui ont changé de côté depuis.
+/// Après la restauration d'une disposition : retrouve les raccourcis et fichiers qui ont changé de côté depuis.
 pub fn relink(zones: &mut [Zone], places: &[String]) {
     for p in static_tabs(zones).flat_map(|t| t.items.iter_mut()) {
-        if is_shortcut(p) && !Path::new(p.as_str()).exists() {
+        if places.iter().any(|d| norm(d) == norm(parent(p))) && !Path::new(p.as_str()).exists() {
             if let Some(q) = places.iter().map(|d| format!("{d}\\{}", file_name(p))).find(|q| Path::new(q).exists()) {
                 *p = q;
             }

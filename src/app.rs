@@ -219,32 +219,63 @@ impl App {
         Ok(v)
     }
 
-    /// Bureau et raccourcis déjà rangés dans les zones.
+    /// Bureau, raccourcis et fichiers déjà rangés dans les zones.
     fn all_items(&self) -> std::io::Result<Vec<String>> {
         let mut v = self.desktop_items()?;
-        v.extend(organizer::list_folder(&self.store.reserve()).unwrap_or_default());
+        for d in self.own_dirs() {
+            v.extend(organizer::list_folder(&d).unwrap_or_default().into_iter().filter(|p| Path::new(p).is_file()));
+        }
         Ok(v)
     }
 
+    /// Dossier des fichiers rangés dans les zones : « Documents\Parcelles ».
+    pub fn files_dir(&self) -> Option<String> {
+        if self.fake_desktop.is_some() {
+            return Some(format!("{}\\Fichiers", parent(&self.store.reserve())));
+        }
+        win::known_folder(&FOLDERID_Documents).map(|d| format!("{}\\{}", d.trim_end_matches('\\'), crate::config::APP_NAME))
+    }
+
+    /// Dossiers où Parcelles garde ce qui a quitté le Bureau.
+    fn own_dirs(&self) -> Vec<String> {
+        [self.store.reserve()].into_iter().chain(self.files_dir()).collect()
+    }
+
     pub fn sync(&mut self) {
-        let Ok(items) = self.desktop_items() else {
+        let Ok(mut items) = self.desktop_items() else {
             self.timer(T_SYNC, 2000); // Bureau momentanément illisible : ne rien retirer
             return;
         };
         let dirs = self.desktop_dirs();
-        let reserve = self.store.reserve();
-        let Store { zones, rules, free, settings, .. } = &mut self.store;
-        let mut changed = organizer::reconcile(zones, rules, free, &items, &dirs, settings.hide_native);
-        let (moved, refused) = transfer::collect(zones, &dirs, &reserve);
+        let (reserve, files) = (self.store.reserve(), self.files_dir());
+        let now = std::mem::take(&mut self.report);
+        let Store { zones, rules, free, moved, settings, .. } = &mut self.store;
+        // Avant tout classement, sinon les règles reprendraient aussitôt ce qui vient d'être retiré.
+        let back = dirs.first().map_or(vec![], |d| transfer::release_files(zones, moved, d));
+        let mut changed = !back.is_empty();
+        items.extend(back.iter().cloned());
+        free.extend(back);
+        changed |= organizer::reconcile(zones, rules, free, &items, &dirs, settings.hide_native);
+        let done = transfer::collect(zones, &dirs, &reserve, files.as_deref(), now);
         // Le premier dossier est le Bureau personnel, toujours accessible en écriture.
         let back = dirs.first().map_or(vec![], |d| transfer::release(zones, d, &reserve));
-        changed |= moved > 0 || !back.is_empty();
+        changed |= done.moved > 0 || !back.is_empty();
         free.extend(back);
+        if let Some(f) = &files {
+            let new = transfer::newcomers(zones, moved, f);
+            changed |= organizer::adopt(zones, rules, new);
+            let list = transfer::tracked(zones, moved, f);
+            changed |= list != *moved;
+            *moved = list;
+        }
         if changed {
             self.commit();
         }
-        if std::mem::take(&mut self.report) && !refused.is_empty() {
-            self.defer(move || warn(&format!("Windows protège ces raccourcis, qui restent aussi sur le Bureau : {}.", refused.join(", "))));
+        if done.waiting {
+            self.timer(T_SYNC, 30_000);
+        }
+        if now && !done.refused.is_empty() {
+            self.defer(move || warn(&format!("Ces éléments, protégés par Windows ou ouverts dans un logiciel, restent aussi sur le Bureau : {}.", done.refused.join(", "))));
         }
         self.rebuild();
     }
@@ -264,7 +295,7 @@ impl App {
 
     pub fn watch_folders(&mut self) {
         let mut want: HashSet<String> = self.desktop_dirs().into_iter().collect();
-        want.extend(Some(self.store.reserve()).filter(|d| Path::new(d).is_dir()));
+        want.extend(self.own_dirs().into_iter().filter(|d| Path::new(d).is_dir()));
         for w in &self.zones {
             if let Some(z) = self.store.zone(&w.id).filter(|z| z.tab().is_portal()) {
                 want.insert(w.folder(z).to_string());
@@ -469,7 +500,7 @@ impl App {
     pub fn restore(&mut self, index: usize) {
         let Some(s) = self.store.snapshots.get(index).cloned() else { return };
         self.store.restore_snapshot(s);
-        let places: Vec<String> = [self.store.reserve()].into_iter().chain(self.desktop_dirs()).collect();
+        let places: Vec<String> = self.own_dirs().into_iter().chain(self.desktop_dirs()).collect();
         transfer::relink(&mut self.store.zones, &places);
         self.commit();
         self.zones.clear();
@@ -571,7 +602,7 @@ pub fn confirm_remove(tab: String) {
     let Some(Some((t, native))) = with(|a| { let n = a.store.settings.hide_native; a.find_tab(&tab).map(|t| (t.clone(), n)) }) else { return };
     let mut text = format!("Supprimer « {} » ?\n\nAucun fichier n'est effacé.", t.title);
     if !t.is_portal() && !t.items.is_empty() {
-        text += if native { " Ses éléments rejoindront une autre zone." } else { " Ses raccourcis reviennent sur le Bureau." };
+        text += if native { " Ses éléments rejoindront une autre zone." } else { " Ses raccourcis et ses fichiers reviennent sur le Bureau." };
     }
     if confirm("Supprimer", &text, "Supprimer") {
         dispatch(|a| a.remove_tab(&tab));
@@ -723,7 +754,7 @@ pub fn item_menu(id: &str, pos: (i32, i32)) {
         }
         if !real.is_empty() && real.iter().all(|p| !dirs.contains(&norm(parent(p)))) {
             let (real, tid) = (real.clone(), tab.id.clone());
-            let stored = with(|a| norm(&a.store.reserve())).is_some_and(|r| real.iter().any(|p| norm(parent(p)) == r));
+            let stored = with(|a| a.own_dirs()).is_some_and(|own| real.iter().any(|p| own.iter().any(|d| norm(d) == norm(parent(p)))));
             m.item(if stored { "Remettre sur le Bureau" } else { "Retirer de la zone" }, move || dispatch(|a| {
                 if let Some(t) = a.find_tab(&tid) {
                     t.items.retain(|p| !real.contains(p));

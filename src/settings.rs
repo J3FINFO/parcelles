@@ -308,15 +308,8 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
             }
             vec![
                 Block::Card(vec![
-                    row("Ranger mon Bureau", "Crée une zone par type d'élément, avec des onglets par usage, et y transfère les raccourcis. Les dossiers restent sur le Bureau. La disposition actuelle est conservée dans « Dispositions ».",
-                        vec![primary("Ranger", |a| {
-                            a.organize();
-                            if !a.store.settings.hide_native {
-                                a.defer(|| if confirm("Icônes de Windows", "Vos zones sont prêtes et vos dossiers restent sur le Bureau. Les documents et images y restent visibles aussi.\n\nMasquer toutes les icônes d'origine ? Vos dossiers seraient alors affichés dans une zone. Elles reviennent dès que vous quittez Parcelles.", "Masquer") {
-                                    dispatch(|a| a.set_hide_native(true));
-                                });
-                            }
-                        })]),
+                    row("Ranger mon Bureau", "Crée une zone par type d'élément, avec des onglets par usage, et y transfère les raccourcis ainsi que les fichiers, déplacés dans « Documents\\Parcelles ». Les dossiers restent sur le Bureau. La disposition actuelle est conservée dans « Dispositions ».",
+                        vec![primary("Ranger", App::organize)]),
                     row("Tracer une zone", "Dessinez-la directement sur l'écran.", vec![button("Tracer", App::draw_zone)]),
                     row("Afficher un dossier", "La zone montre en direct le contenu d'un dossier.", vec![button("Choisir…", |a| a.defer(|| app::new_portal(None)))]),
                 ]),

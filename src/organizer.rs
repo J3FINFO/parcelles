@@ -268,6 +268,19 @@ pub fn reconcile(zones: &mut Vec<Zone>, rules: &[Rule], free: &mut Vec<String>, 
     changed
 }
 
+/// Range des fichiers selon les règles, sinon parmi les éléments non classés. Renvoie vrai si l'un d'eux a trouvé sa place.
+pub fn adopt(zones: &mut [Zone], rules: &[Rule], paths: Vec<String>) -> bool {
+    let mut changed = false;
+    for p in paths {
+        let id = target_of(zones, rules, &p).or_else(|| static_tabs(zones).find(|t| t.catch_all).map(|t| t.id.clone()));
+        if let Some(t) = id.and_then(|id| tab_by_id(zones, &id)) {
+            t.items.push(p);
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Range de nouveau tous les éléments du Bureau qui répondent à une règle.
 pub fn apply_rules(zones: &mut [Zone], rules: &[Rule], desktop_items: &[String]) {
     for p in desktop_items {
