@@ -1,9 +1,44 @@
 # Parcelles
-Organisez le Bureau de Windows en zones. Application originale en Rust (Win32 et Direct2D), sans lien avec Stardock.
 
-- Compiler : `cargo build --release` (résultat : `target/release/Parcelles.exe`)
-- Tester : `cargo test` (utilise un faux Bureau)
+Organisez le Bureau de Windows en zones. Application originale et légère (un seul `.exe`, sans installation), écrite en Rust avec Win32 et Direct2D. Sans lien avec Stardock.
+
+![Les 50 skins](docs/skins.png)
+
+## Fonctions
+
+- **Rangement automatique** : programmes, documents, images… répartis en zones et en onglets par usage (Jeux, Internet, PDF, Tableurs…).
+- **Règles** : les nouveaux éléments du Bureau rejoignent la bonne zone, par type ou par motif (`facture*; *.pdf`).
+- **50 skins** : moderne, fluo, classique, old school et fantaisie, avec opacité et couleur réglables.
+- **Zones** : déplacement, redimensionnement, aimantation, repli, onglets, fusion et détachement.
+- **Zones « dossier »** : le contenu d'un dossier affiché en direct.
+- **Dispositions** : enregistrez et restaurez l'agencement de vos zones.
+- Double-clic sur le Bureau pour tout masquer, raccourcis Ctrl+Alt+P et Ctrl+Alt+H.
+
+![Réglages](docs/reglages.png)
+
+## À savoir avant de ranger
+
+Parcelles **déplace réellement** ce qui est placé dans une zone :
+
+- les raccourcis vont dans `%APPDATA%\Parcelles\Raccourcis` ;
+- les fichiers, et les dossiers que vous glissez vous-même, vont dans `Documents\Parcelles`.
+
+Rien n'est effacé ni écrasé. Un élément retiré d'une zone, ou dont la zone est supprimée, revient sur le Bureau. En revanche, les liens et listes de fichiers récents qui visaient l'ancien emplacement ne suivent pas.
+
+## Compiler
+
+Il faut [Rust](https://rustup.rs) (chaîne MSVC). Développé et testé sous Windows 11.
+
+```
+cargo build --release
+cargo test
+```
+
+Le résultat est `target/release/Parcelles.exe`. Les tests utilisent un faux Bureau et ne touchent pas au vôtre.
+
 - Configuration : `%APPDATA%\Parcelles\config.json`
-- Essai isolé : variables `PARCELLES_HOME` et `PARCELLES_DESKTOP`
-- Raccourcis rangés dans les zones : `%APPDATA%\Parcelles\Raccourcis` (rendus au Bureau à la suppression de la zone)
-- Fichiers rangés dans les zones : `Documents\Parcelles` (rendus au Bureau de la même façon)
+- Essai isolé : variables `PARCELLES_HOME` (configuration) et `PARCELLES_DESKTOP` (Bureau de remplacement)
+
+## Licence
+
+[MIT](LICENSE)
