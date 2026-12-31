@@ -2,6 +2,10 @@
 //!
 //! CHANGELOG
 //! ---------
+//! 1.4.0 (31/12/2026 15:59)
+//!   - Interface en six langues : français, anglais, espagnol, allemand, italien, portugais.
+//!     Parcelles suit la langue de Windows ; le choix se fait dans « Apparence », sans redémarrer.
+//!   - Les onglets gardés sous leur nom automatique changent de langue, les autres non.
 //! 1.3.0 (31/12/2026 14:47)
 //!   - 50 skins pour les zones (moderne, fluo, classique, old school, fantaisie), à choisir
 //!     dans une galerie de vignettes ; l'opacité et la couleur restent réglables.
@@ -39,6 +43,7 @@ mod dnd;
 mod geometry;
 mod gfx;
 mod icons;
+mod lang;
 mod menu;
 mod organizer;
 mod overlay;

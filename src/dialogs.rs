@@ -2,6 +2,7 @@
 use crate::app::{modal, with};
 use crate::config::APP_NAME;
 use crate::gfx::*;
+use crate::lang::tr;
 use crate::win;
 use std::cell::RefCell;
 use windows::core::{w, HSTRING};
@@ -32,7 +33,7 @@ impl Dialog {
     fn buttons(&self) -> Vec<Rc> {
         let (w, h) = self.size;
         let mut x = w - 20.0;
-        let labels = [self.cancel.then_some(("Annuler", 1)), Some((self.ok.as_str(), 0))];
+        let labels = [self.cancel.then_some((tr("Annuler"), 1)), Some((self.ok.as_str(), 0))];
         let mut out = vec![Rc::default(); if self.cancel { 2 } else { 1 }];
         for (l, i) in labels.into_iter().flatten() {
             let bw = (l.chars().count() as f32 * 7.2 + 32.0).max(92.0);
@@ -66,7 +67,7 @@ fn paint(h: HWND) {
                         g.stroke(r.inset(0.5), 7.0, col(if d.focus == 2 { &accent } else { t.line }, 1.0), 1.2);
                     }
                     for (i, r) in d.buttons().into_iter().enumerate() {
-                        let l = if i == 0 { d.ok.as_str() } else { "Annuler" };
+                        let l = if i == 0 { d.ok.as_str() } else { tr("Annuler") };
                         g.button(r, l, t, &accent, i == 0, r.has(d.mouse), d.focus == i && d.edit.is_none(), true);
                     }
                 });
@@ -203,7 +204,7 @@ fn run(title: &str, text: &str, ok: &str, cancel: bool, input: Option<&str>) -> 
 
 /// Saisie d'un texte ; None si annulé ou vide.
 pub fn ask(title: &str, label: &str, value: &str) -> Option<String> {
-    run(title, label, "Valider", true, Some(value)).filter(|v| !v.is_empty())
+    run(title, label, tr("Valider"), true, Some(value)).filter(|v| !v.is_empty())
 }
 
 pub fn confirm(title: &str, text: &str, action: &str) -> bool {
@@ -211,5 +212,5 @@ pub fn confirm(title: &str, text: &str, action: &str) -> bool {
 }
 
 pub fn warn(text: &str) {
-    run(APP_NAME, text, "Fermer", false, None);
+    run(APP_NAME, text, tr("Fermer"), false, None);
 }

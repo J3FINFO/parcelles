@@ -1,5 +1,7 @@
 # Parcelles
 
+**Français** · [English](README.en.md)
+
 Organisez le Bureau de Windows en zones. Application originale et légère (un seul `.exe`, sans installation), écrite en Rust avec Win32 et Direct2D. Sans lien avec Stardock.
 
 ![Les 50 skins](docs/skins.png)
@@ -9,6 +11,7 @@ Organisez le Bureau de Windows en zones. Application originale et légère (un s
 - **Rangement automatique** : programmes, documents, images… répartis en zones et en onglets par usage (Jeux, Internet, PDF, Tableurs…).
 - **Règles** : les nouveaux éléments du Bureau rejoignent la bonne zone, par type ou par motif (`facture*; *.pdf`).
 - **50 skins** : moderne, fluo, classique, old school et fantaisie, avec opacité et couleur réglables.
+- **Six langues** : français, anglais, espagnol, allemand, italien, portugais. Parcelles suit celle de Windows.
 - **Zones** : déplacement, redimensionnement, aimantation, repli, onglets, fusion et détachement.
 - **Zones « dossier »** : le contenu d'un dossier affiché en direct.
 - **Dispositions** : enregistrez et restaurez l'agencement de vos zones.
@@ -38,6 +41,10 @@ Le résultat est `target/release/Parcelles.exe`. Les tests utilisent un faux Bur
 
 - Configuration : `%APPDATA%\Parcelles\config.json`
 - Essai isolé : variables `PARCELLES_HOME` (configuration) et `PARCELLES_DESKTOP` (Bureau de remplacement)
+
+## Traductions
+
+Tous les textes sont dans `src/lang.rs`, une colonne par langue. Corrections et nouvelles langues bienvenues.
 
 ## Licence
 

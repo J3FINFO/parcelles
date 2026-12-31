@@ -3,6 +3,7 @@ use crate::app::{dispatch, App};
 use crate::config::{Settings, Zone};
 use crate::geometry::{fit, rect, snap_move, snap_resize, Edges, Rect};
 use crate::gfx::*;
+use crate::lang::tr;
 use crate::organizer::{display_name, extension, is_virtual, norm, parent};
 use crate::{dnd, win};
 use std::collections::HashMap;
@@ -394,8 +395,8 @@ impl App {
             }
             g.clip(grid.view, || {
                 if w.entries.is_empty() {
-                    let msg = if z.tab().is_portal() { "Dossier vide ou inaccessible" }
-                              else { "Glissez ici des fichiers, des dossiers ou des raccourcis" };
+                    let msg = if z.tab().is_portal() { tr("Dossier vide ou inaccessible") }
+                              else { tr("Glissez ici des fichiers, des dossiers ou des raccourcis") };
                     let tw = grid.view.w - 32.0;
                     let h = g.measure(msg, Font::Body, tw).1;
                     g.paragraph(msg, rc(grid.view.x + 16.0, grid.view.cy() - h / 2.0, tw, h), Font::Body, k.muted(), Align::Center);

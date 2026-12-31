@@ -4,12 +4,13 @@ use crate::app::{self, dispatch, App, HOTKEYS};
 use crate::config::{Rule, Settings, ACCENTS, APP_NAME, BUILD_DATE, VERSION};
 use crate::dialogs::{ask, confirm};
 use crate::gfx::*;
+use crate::lang::{count, tr, trf, LANGUAGES};
 use crate::menu::Menu;
 use crate::organizer::{rule_categories, static_tabs, CATEGORIES, PATTERN};
 use crate::skins::{self, Skin, FAMILIES, SKINS};
 use crate::win;
 use std::collections::HashMap;
-use windows::core::{w, PCWSTR};
+use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -17,7 +18,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const PAGES: [&str; 7] = ["Zones", "Apparence", "Skins", "Comportement", "Règles de rangement", "Dispositions", "À propos"];
+pub const PAGES: [&str; 7] = ["Zones", "Apparence", "Skins", "Comportement", "Règles de rangement", "Dispositions", "À propos"];
 const NAV_W: f32 = 196.0;
 
 type Act = Box<dyn FnOnce(&mut App)>;
@@ -139,7 +140,7 @@ impl Ui<'_> {
             Button(l, p, ..) => self.g.measure(l, if *p { Font::Strong } else { Font::Body }, 9999.0).0 + 30.0,
             Switch(..) => 42.0,
             Slider(..) => 254.0,
-            Combo(l, w, ..) => if *w > 0.0 { *w } else { (self.g.measure(l, Font::Body, 9999.0).0 + 44.0).clamp(96.0, 220.0) },
+            Combo(l, w, ..) => if *w > 0.0 { *w } else { (self.g.measure(l, Font::Body, 9999.0).0 + 44.0).clamp(96.0, 260.0) },
             Swatches(_) => 8.0 * 36.0 - 8.0,
             Text(l) => self.g.measure(l, Font::Body, 9999.0).0,
             Logo => 56.0,
@@ -304,10 +305,6 @@ fn switch(s: &Settings, get: fn(&mut Settings) -> &mut bool, after: fn(&mut App)
     }))
 }
 
-fn plural(n: usize, word: &str) -> String {
-    format!("{n} {word}{}", if n > 1 { "s" } else { "" })
-}
-
 /// Ouvre un menu de choix sous le curseur, puis applique le résultat.
 fn choose(a: &mut App, options: Vec<(String, String)>, current: String, set: fn(&mut App, String)) {
     a.defer(move || {
@@ -329,53 +326,59 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
             let mut tabs = vec![];
             for t in a.store.zones.iter().flat_map(|z| &z.tabs) {
                 let hint = if t.is_portal() { t.path.clone() }
-                           else { plural(t.items.len(), "élément") + if t.catch_all { " – reçoit les éléments non classés" } else { "" } };
+                           else { count(t.items.len(), "{} élément", "{} éléments") + if t.catch_all { tr(" – reçoit les éléments non classés") } else { "" } };
                 let id = t.id.clone();
-                tabs.push(row(&t.title, &hint, vec![button("Supprimer", |a| a.defer(|| app::confirm_remove(id)))]));
+                tabs.push(row(&t.title, &hint, vec![button(tr("Supprimer"), |a| a.defer(|| app::confirm_remove(id)))]));
             }
             if tabs.is_empty() {
-                tabs.push(row("Aucune zone pour l'instant", "Rangez votre Bureau automatiquement ou tracez votre première zone.", vec![]));
+                tabs.push(row(tr("Aucune zone pour l'instant"), tr("Rangez votre Bureau automatiquement ou tracez votre première zone."), vec![]));
             }
             vec![
                 Block::Card(vec![
-                    row("Ranger mon Bureau", "Crée une zone par type d'élément, avec des onglets par usage, et y transfère les raccourcis ainsi que les fichiers, déplacés dans « Documents\\Parcelles ». Les dossiers restent sur le Bureau, sauf si vous les glissez vous-même dans une zone. La disposition actuelle est conservée dans « Dispositions ».",
-                        vec![primary("Ranger", App::organize)]),
-                    row("Tracer une zone", "Dessinez-la directement sur l'écran.", vec![button("Tracer", App::draw_zone)]),
-                    row("Afficher un dossier", "La zone montre en direct le contenu d'un dossier.", vec![button("Choisir…", |a| a.defer(|| app::new_portal(None)))]),
+                    row(tr("Ranger mon Bureau"), tr("Crée une zone par type d'élément, avec des onglets par usage, et y transfère les raccourcis ainsi que les fichiers, déplacés dans « Documents\\Parcelles ». Les dossiers restent sur le Bureau, sauf si vous les glissez vous-même dans une zone. La disposition actuelle est conservée dans « Dispositions »."),
+                        vec![primary(tr("Ranger"), App::organize)]),
+                    row(tr("Tracer une zone"), tr("Dessinez-la directement sur l'écran."), vec![button(tr("Tracer"), App::draw_zone)]),
+                    row(tr("Afficher un dossier"), tr("La zone montre en direct le contenu d'un dossier."), vec![button(tr("Choisir…"), |a| a.defer(|| app::new_portal(None)))]),
                 ]),
                 Block::Card(tabs),
             ]
         }
         1 => vec![
+            Block::Card(vec![row(tr("Langue"), if tr("Langue") == "Language" { "" } else { "Language" }, vec![
+                Combo(LANGUAGES.iter().find(|l| l.0 == set.language).map_or(tr("Automatique (langue de Windows)"), |l| l.1).into(), 0.0, true, Box::new(move |a| {
+                    let v = [(String::new(), tr("Automatique (langue de Windows)").to_string())].into_iter()
+                        .chain(LANGUAGES.iter().map(|l| (l.0.to_string(), l.1.to_string()))).collect();
+                    choose(a, v, set.language, |a, v| a.set_language(&v))
+                }))])]),
             Block::Card(vec![
-                row("Thème", "", vec![Combo(if set.theme == "light" { "Clair" } else { "Sombre" }.into(), 0.0, true, Box::new(move |a| {
-                    choose(a, vec![("dark".into(), "Sombre".into()), ("light".into(), "Clair".into())], set.theme, |a, v| {
+                row(tr("Thème"), "", vec![Combo(if set.theme == "light" { tr("Clair") } else { tr("Sombre") }.into(), 0.0, true, Box::new(move |a| {
+                    choose(a, vec![("dark".into(), tr("Sombre").into()), ("light".into(), tr("Clair").into())], set.theme, |a, v| {
                         a.store.settings.theme = v;
                         // Un skin a ses propres couleurs : choisir un thème revient à l'habillage d'origine.
                         a.store.settings.skin.clear();
                         a.restyle();
                     })
                 }))]),
-                row("Couleur générale", "", vec![Swatches(set.accent.clone())]),
+                row(tr("Couleur générale"), "", vec![Swatches(set.accent.clone())]),
             ]),
             Block::Card(vec![
-                row("Opacité des zones", "", vec![Slider(set.opacity, 0, 100, 1, "%", Box::new(|a, v| { a.store.settings.opacity = v; a.restyle() }))]),
-                row("Flou d'arrière-plan", "Adoucit le fond d'écran derrière les zones.", vec![switch(&a.store.settings, |s| &mut s.blur, App::restyle)]),
+                row(tr("Opacité des zones"), "", vec![Slider(set.opacity, 0, 100, 1, "%", Box::new(|a, v| { a.store.settings.opacity = v; a.restyle() }))]),
+                row(tr("Flou d'arrière-plan"), tr("Adoucit le fond d'écran derrière les zones."), vec![switch(&a.store.settings, |s| &mut s.blur, App::restyle)]),
             ]),
             Block::Card(vec![
-                row("Taille des icônes", "", vec![Slider(set.icon_size, 24, 96, 8, "px", Box::new(|a, v| { a.store.settings.icon_size = v; a.restyle() }))]),
-                row("Afficher les noms", "", vec![switch(&a.store.settings, |s| &mut s.show_labels, App::restyle)]),
-                row("Animations", "", vec![switch(&a.store.settings, |s| &mut s.animations, App::restyle)]),
+                row(tr("Taille des icônes"), "", vec![Slider(set.icon_size, 24, 96, 8, "px", Box::new(|a, v| { a.store.settings.icon_size = v; a.restyle() }))]),
+                row(tr("Afficher les noms"), "", vec![switch(&a.store.settings, |s| &mut s.show_labels, App::restyle)]),
+                row(tr("Animations"), "", vec![switch(&a.store.settings, |s| &mut s.animations, App::restyle)]),
             ]),
         ],
         2 => {
             let mut v = vec![
-                Block::Note("Cliquez sur un skin pour l'appliquer aussitôt à toutes les zones. L'opacité et la couleur restent réglables dans « Apparence »."),
-                Block::Card(vec![row("Habillage d'origine", "Sobre, il suit le thème sombre ou clair.", vec![
-                    Button(if set.skin.is_empty() { "Actif" } else { "Rétablir" }.into(), false, !set.skin.is_empty(), Box::new(|a| a.set_skin("")))])]),
+                Block::Note(tr("Cliquez sur un skin pour l'appliquer aussitôt à toutes les zones. L'opacité et la couleur restent réglables dans « Apparence ».")),
+                Block::Card(vec![row(tr("Habillage d'origine"), tr("Sobre, il suit le thème sombre ou clair."), vec![
+                    Button(if set.skin.is_empty() { tr("Actif") } else { tr("Rétablir") }.into(), false, !set.skin.is_empty(), Box::new(|a| a.set_skin("")))])]),
             ];
             for f in FAMILIES {
-                v.push(Block::Heading(f));
+                v.push(Block::Heading(tr(f)));
                 v.push(Block::Gallery(SKINS.iter().filter(|k| k.family == f).collect(), set.skin.clone()));
             }
             v
@@ -383,17 +386,17 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
         3 => {
             let auto = win::autostart_enabled();
             let keys = HOTKEYS.iter().zip(a.refused).map(|((k, title), refused)| {
-                row(title, if refused { "Raccourci déjà utilisé par un autre logiciel." } else { "" }, vec![Text(k.to_string())])
+                row(tr(title), if refused { tr("Raccourci déjà utilisé par un autre logiciel.") } else { "" }, vec![Text(k.to_string())])
             }).collect();
             vec![
                 Block::Card(vec![
-                    row("Masquer les icônes de Windows", "Tout le Bureau s'affiche alors dans vos zones. Les icônes d'origine reviennent quand vous quittez Parcelles.",
+                    row(tr("Masquer les icônes de Windows"), tr("Tout le Bureau s'affiche alors dans vos zones. Les icônes d'origine reviennent quand vous quittez Parcelles."),
                         vec![Switch(set.hide_native, Box::new(move |a| a.set_hide_native(!set.hide_native)))]),
-                    row("Double-clic sur le Bureau", "Masque ou réaffiche toutes les zones.", vec![switch(&a.store.settings, |s| &mut s.dblclick_hide, App::commit)]),
-                    row("Déplier au survol", "Une zone repliée s'ouvre quand la souris passe dessus.", vec![switch(&a.store.settings, |s| &mut s.hover_expand, App::commit)]),
-                    row("Aimanter les zones", "Aligne les bords pendant le déplacement.", vec![switch(&a.store.settings, |s| &mut s.snap, App::commit)]),
+                    row(tr("Double-clic sur le Bureau"), tr("Masque ou réaffiche toutes les zones."), vec![switch(&a.store.settings, |s| &mut s.dblclick_hide, App::commit)]),
+                    row(tr("Déplier au survol"), tr("Une zone repliée s'ouvre quand la souris passe dessus."), vec![switch(&a.store.settings, |s| &mut s.hover_expand, App::commit)]),
+                    row(tr("Aimanter les zones"), tr("Aligne les bords pendant le déplacement."), vec![switch(&a.store.settings, |s| &mut s.snap, App::commit)]),
                 ]),
-                Block::Card(vec![row("Lancer au démarrage de Windows", "", vec![Switch(auto, Box::new(move |_| win::set_autostart(!auto)))])]),
+                Block::Card(vec![row(tr("Lancer au démarrage de Windows"), "", vec![Switch(auto, Box::new(move |_| win::set_autostart(!auto)))])]),
                 Block::Card(keys),
             ]
         }
@@ -401,54 +404,55 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
             let tabs: Vec<(String, String)> = static_tabs(&mut a.store.zones).map(|t| (t.id.clone(), t.title.clone())).collect();
             let name = |id: &str| tabs.iter().find(|t| t.0 == id).map(|t| t.1.clone());
             let mut rules: Vec<Row> = a.store.rules.iter().enumerate().map(|(i, r)| {
-                let target = name(&r.tab_id).map_or("Zone supprimée".into(), |n| format!("Vers « {n} »"));
-                row(if r.category == PATTERN { &r.pattern } else { &r.category }, &target, vec![
-                    Button("Monter".into(), false, i > 0, Box::new(move |a| { a.store.rules.swap(i - 1, i); a.commit() })),
-                    button("Supprimer", move |a| { a.store.rules.remove(i); a.commit() }),
+                let target = name(&r.tab_id).map_or(tr("Zone supprimée").into(), |n| trf("Vers « {} »", &n));
+                row(if r.category == PATTERN { &r.pattern } else { tr(&r.category) }, &target, vec![
+                    Button(tr("Monter").into(), false, i > 0, Box::new(move |a| { a.store.rules.swap(i - 1, i); a.commit() })),
+                    button(tr("Supprimer"), move |a| { a.store.rules.remove(i); a.commit() }),
                 ])
             }).collect();
             if rules.is_empty() {
-                rules.push(row("Aucune règle", if tabs.is_empty() { "Créez d'abord une zone." } else { "Ajoutez-en une ci-dessous." }, vec![]));
+                rules.push(row(tr("Aucune règle"), if tabs.is_empty() { tr("Créez d'abord une zone.") } else { tr("Ajoutez-en une ci-dessous.") }, vec![]));
             }
             let target = if name(&s.rule_tab).is_some() { s.rule_tab.clone() } else { tabs.first().map_or(String::new(), |t| t.0.clone()) };
             let (cat, pattern, is_pattern) = (s.rule_cat.clone(), s.rule_pattern.clone(), s.rule_cat == PATTERN);
             let new = Rule { category: cat.clone(), pattern: if is_pattern { pattern.clone() } else { String::new() }, tab_id: target.clone() };
-            let mut fields = vec![Combo(if is_pattern { "Motif personnalisé".into() } else { cat.clone() }, if is_pattern { 170.0 } else { 260.0 }, true, Box::new(move |a| {
-                let v = rule_categories().into_iter().map(|c| (c.to_string(), c.to_string())).chain([(PATTERN.into(), "Motif personnalisé".into())]).collect();
+            let mut fields = vec![Combo(if is_pattern { tr("Motif personnalisé").into() } else { tr(&cat).into() }, if is_pattern { 170.0 } else { 260.0 }, true, Box::new(move |a| {
+                let v = rule_categories().into_iter().map(|c| (c.to_string(), tr(c).to_string())).chain([(PATTERN.into(), tr("Motif personnalisé").into())]).collect();
                 choose(a, v, cat, |a, v| if let Some(s) = &mut a.settings { s.rule_cat = v });
             }))];
             if is_pattern {
                 fields.push(Combo(if pattern.is_empty() { "*.pdf ; facture*".into() } else { pattern.clone() }, 160.0, false, Box::new(move |a| a.defer(move || {
-                    if let Some(v) = ask("Motif", "Noms acceptés, séparés par des points-virgules (* et ? autorisés)", if pattern.is_empty() { "*.pdf" } else { &pattern }) {
+                    if let Some(v) = ask(tr("Motif"), tr("Noms acceptés, séparés par des points-virgules (* et ? autorisés)"), if pattern.is_empty() { "*.pdf" } else { &pattern }) {
                         dispatch(|a| { if let Some(s) = &mut a.settings { s.rule_pattern = v } a.settings_dirty = true });
                     }
                 }))));
             }
             let (options, current) = (tabs.clone(), target.clone());
-            fields.push(Combo(name(&target).unwrap_or("Aucune zone".into()), if is_pattern { 170.0 } else { 260.0 }, true, Box::new(move |a| {
+            fields.push(Combo(name(&target).unwrap_or(tr("Aucune zone").into()), if is_pattern { 170.0 } else { 260.0 }, true, Box::new(move |a| {
                 choose(a, options, current, |a, v| if let Some(s) = &mut a.settings { s.rule_tab = v });
             })));
             let ok = !tabs.is_empty() && !(is_pattern && new.pattern.is_empty());
             vec![
-                Block::Note("Les nouveaux éléments du Bureau rejoignent la zone de la première règle qui leur correspond."),
+                Block::Note(tr("Les nouveaux éléments du Bureau rejoignent la zone de la première règle qui leur correspond.")),
                 Block::Card(rules),
                 Block::Card(vec![
-                    row("Nouvelle règle", "Type d'élément, puis zone de destination.", vec![Button("Ajouter".into(), ok, ok, Box::new(|a| {
+                    row(tr("Nouvelle règle"), tr("Type d'élément, puis zone de destination."), vec![Button(tr("Ajouter").into(), ok, ok, Box::new(|a| {
                         a.store.rules.push(new);
                         if let Some(s) = &mut a.settings { s.rule_pattern.clear() }
                         a.commit();
                     }))]),
                     row("", "", fields),
-                    row("Appliquer aux éléments présents", "Range à nouveau tout le Bureau selon les règles.", vec![button("Appliquer", App::apply_rules)]),
+                    row(tr("Appliquer aux éléments présents"), tr("Range à nouveau tout le Bureau selon les règles."), vec![button(tr("Appliquer"), App::apply_rules)]),
                 ]),
             ]
         }
         5 => {
             let mut list: Vec<Row> = a.store.snapshots.iter().enumerate().map(|(i, s)| {
                 let name = s.name.clone();
-                row(&s.name, &format!("{} – {}{}", s.date, plural(s.zones.len(), "zone"), if s.auto { " – automatique" } else { "" }), vec![
-                    button("Restaurer", move |a| a.restore(i)),
-                    button("Supprimer", move |a| a.defer(move || if confirm("Supprimer", &format!("Supprimer la disposition « {name} » ?"), "Supprimer") {
+                // Le nom des copies automatiques est une clé ; celui de l'utilisateur est à lui.
+                row(if s.auto { tr(&s.name) } else { &s.name }, &format!("{} – {}{}", s.date, count(s.zones.len(), "{} zone", "{} zones"), if s.auto { tr(" – automatique") } else { "" }), vec![
+                    button(tr("Restaurer"), move |a| a.restore(i)),
+                    button(tr("Supprimer"), move |a| a.defer(move || if confirm(tr("Supprimer"), &trf("Supprimer la disposition « {} » ?", &name), tr("Supprimer")) {
                         dispatch(|a| {
                             if a.store.snapshots.get(i).is_some_and(|s| s.name == name) { a.store.snapshots.remove(i); }
                             a.commit();
@@ -457,11 +461,11 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
                 ])
             }).collect();
             if list.is_empty() {
-                list.push(row("Aucune disposition enregistrée", "", vec![]));
+                list.push(row(tr("Aucune disposition enregistrée"), "", vec![]));
             }
             vec![
-                Block::Card(vec![row("Enregistrer la disposition actuelle", "Zones, onglets, contenus et règles.", vec![primary("Enregistrer…", |a| a.defer(|| {
-                    if let Some(n) = ask("Enregistrer la disposition", "Nom", "Ma disposition") {
+                Block::Card(vec![row(tr("Enregistrer la disposition actuelle"), tr("Zones, onglets, contenus et règles."), vec![primary(tr("Enregistrer…"), |a| a.defer(|| {
+                    if let Some(n) = ask(tr("Enregistrer la disposition"), tr("Nom"), tr("Ma disposition")) {
                         dispatch(|a| { a.store.take_snapshot(&n, false); a.commit() });
                     }
                 }))])]),
@@ -469,11 +473,16 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
             ]
         }
         _ => vec![Block::Card(vec![
-            row(&format!("{APP_NAME} {VERSION}"), &format!("Version du {BUILD_DATE}"), vec![Logo]),
-            row("Raccourcis et fichiers", "Ce que vous placez dans une zone quitte le Bureau et y revient quand la zone est supprimée. Fichiers et dossiers sont gardés dans « Documents\\Parcelles ». Une règle ne déplace jamais un dossier.", vec![]),
-            row("Quitter Parcelles", "Les icônes de Windows sont rétablies.", vec![button("Quitter", |_| app::quit())]),
+            row(&format!("{APP_NAME} {VERSION}"), &trf("Version du {}", BUILD_DATE), vec![Logo]),
+            row(tr("Raccourcis et fichiers"), tr("Ce que vous placez dans une zone quitte le Bureau et y revient quand la zone est supprimée. Fichiers et dossiers sont gardés dans « Documents\\Parcelles ». Une règle ne déplace jamais un dossier."), vec![]),
+            row(tr("Quitter Parcelles"), tr("Les icônes de Windows sont rétablies."), vec![button(tr("Quitter"), |_| app::quit())]),
         ])],
     }
+}
+
+/// Titre de la fenêtre, dans la langue en cours.
+pub fn set_title(h: HWND) {
+    unsafe { let _ = SetWindowTextW(h, &HSTRING::from(format!("{APP_NAME} – {}", tr("Réglages")))); }
 }
 
 impl App {
@@ -486,8 +495,9 @@ impl App {
                                             hIcon: LoadIconW(Some(win::instance()), PCWSTR(1 as _)).unwrap_or_default(), ..Default::default() });
                 let s = self.screens.iter().find(|s| s.primary).copied().unwrap_or(win::Screen { full: Default::default(), work: Default::default(), scale: 1.0, primary: true });
                 let (w, h) = ((876.0 * s.scale) as i32, (680.0 * s.scale) as i32);
-                let Ok(hwnd) = CreateWindowExW(Default::default(), class, w!("Parcelles – Réglages"), WS_OVERLAPPEDWINDOW,
+                let Ok(hwnd) = CreateWindowExW(Default::default(), class, w!("Parcelles"), WS_OVERLAPPEDWINDOW,
                                                s.work.x + (s.work.w - w) / 2, s.work.y + (s.work.h - h) / 2, w, h.min(s.work.h), None, None, Some(win::instance()), None) else { return };
+                set_title(hwnd);
                 win::dark_titlebar(hwnd, self.store.settings.theme != "light");
                 self.settings = Some(SettingsWin { hwnd, surface: None, page: 0, scroll: 0.0, max_scroll: 0.0, mouse: (-1.0, -1.0), press: None, focus: None,
                                                    stops: 0, knobs: HashMap::new(), rule_cat: CATEGORIES[0].0.into(), rule_pattern: String::new(), rule_tab: String::new() });
@@ -547,7 +557,7 @@ impl App {
                 if hit.focus {
                     g.stroke(r.inset(0.5), 8.0, col(&accent, 1.0), 1.6);
                 }
-                g.text(p, rc(r.x + 12.0, r.y, r.w - 20.0, r.h), Font::Body, col(if i == ui.s.page { t.text } else { t.muted }, 1.0), Align::Left);
+                g.text(tr(p), rc(r.x + 12.0, r.y, r.w - 20.0, r.h), Font::Body, col(if i == ui.s.page { t.text } else { t.muted }, 1.0), Align::Left);
                 if hit.clicked {
                     goto = Some(i);
                 }
@@ -556,7 +566,7 @@ impl App {
             g.clip(ui.clip, || {
                 let (x, cw) = (NAV_W + 28.0, (w - NAV_W - 56.0).max(200.0));
                 let top = 24.0 - ui.s.scroll;
-                g.text(PAGES[ui.s.page], rc(x, top, cw, 34.0), Font::Title, col(t.text, 1.0), Align::Left);
+                g.text(tr(PAGES[ui.s.page]), rc(x, top, cw, 34.0), Font::Title, col(t.text, 1.0), Align::Left);
                 let mut y = top + 46.0;
                 for b in blocks {
                     y = 12.0 + match b {

@@ -1,6 +1,7 @@
 //! Skins : l'habillage des zones. Chacun est une simple ligne de données ; `frame` sait tous les dessiner.
 use crate::config::Settings;
 use crate::gfx::*;
+use crate::lang::tr;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Edge {
@@ -290,12 +291,12 @@ pub fn thumbnail(g: &Gfx, k: &Skin, r: Rc) {
     let head = 26.0;
     frame(g, k, z, head, k.opacity as f32 / 100.0);
     g.with_family(k.font, || {
-        let w = (g.measure(k.name, Font::Strong, 9999.0).0 + 10.0).min(z.w - 14.0);
+        let w = (g.measure(tr(k.name), Font::Strong, 9999.0).0 + 10.0).min(z.w - 14.0);
         let t = rc(z.x + 8.0, z.y + 4.0, w, head - 8.0);
         if k.head == Stripes {
             g.fill(t, 0.0, col(k.bar.0, 1.0));
         }
-        g.text(k.name, rc(t.x + 4.0, t.y, t.w - 4.0, t.h), Font::Strong, col(k.title, 1.0), Align::Left);
+        g.text(tr(k.name), rc(t.x + 4.0, t.y, t.w - 4.0, t.h), Font::Strong, col(k.title, 1.0), Align::Left);
         let cell = (z.w - 12.0) / 3.0;
         for (i, (label, c)) in [("Notes", "#F2C14E"), ("Photos", "#4FB3A5"), ("Jeux", "#E2725B")].into_iter().enumerate() {
             let b = rc(z.x + 6.0 + i as f32 * cell, z.y + head + 5.0, cell, z.h - head - 11.0);

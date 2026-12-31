@@ -232,6 +232,7 @@ fn ui() -> Ui {
     let t = Temp::new(&["a.pdf", "b.txt", "c.png", "d.zzz", "dossier"]);
     let mut s = Store::open(&t.0);
     (s.settings.dblclick_hide, s.settings.animations) = (false, false);
+    s.settings.language = "fr".into(); // les essais comparent les textes français, quelle que soit la langue de Windows
     app::start(s, Some(t.desk())).unwrap();
     Ui { t, _one: lock }
 }
@@ -393,11 +394,11 @@ fn settings_pages_and_clicks() {
         dispatch(|a| a.show_page(i));
     }
     // Clavier : la première position après les 7 pages est le bouton « Quitter » de « À propos » ;
-    // sur « Apparence », on descend jusqu'au curseur d'opacité (7 pages, thème, 8 couleurs).
+    // sur « Apparence », on descend jusqu'au curseur d'opacité (7 pages, langue, thème, 8 couleurs).
     dispatch(|a| a.show_page(1));
     let h = get(|a| a.settings.as_ref().unwrap().hwnd);
     let key = |k: usize| unsafe { SendMessageW(h, WM_KEYDOWN, Some(WPARAM(k)), Some(LPARAM(0))); };
-    (0..17).for_each(|_| key(0x09));
+    (0..18).for_each(|_| key(0x09));
     key(0x27);
     assert_eq!(get(|a| a.store.settings.opacity), 63);
     key(0x09);
@@ -715,4 +716,71 @@ fn render_skins() {
             a.zones[1].surface.as_ref().unwrap().save(&format!("{dir}/zone{n:02}.bmp"));
         });
     }
+}
+
+/// Tout texte passé à tr, trf ou count doit exister dans la table, avec les mêmes trous dans chaque langue.
+#[test]
+fn every_text_is_translated() {
+    use crate::lang::{LANGUAGES, TEXTS};
+    let keys: Vec<&str> = TEXTS.iter().map(|r| r[0]).collect();
+    for (i, r) in TEXTS.iter().enumerate() {
+        assert!(!keys[..i].contains(&r[0]), "doublon : {}", r[0]);
+        for (t, l) in r.iter().zip(LANGUAGES) {
+            assert!(!t.trim().is_empty(), "{} : {} manque", r[0], l.1);
+            assert_eq!(t.matches("{}").count(), r[0].matches("{}").count(), "{} en {}", r[0], l.1);
+            assert_eq!((t.starts_with(' '), t.ends_with('…')), (r[0].starts_with(' '), r[0].ends_with('…')), "{} en {}", r[0], l.1);
+        }
+    }
+    let sources = [include_str!("app.rs"), include_str!("settings.rs"), include_str!("dialogs.rs"), include_str!("overlay.rs"),
+                   include_str!("zone.rs"), include_str!("win.rs"), include_str!("config.rs"), include_str!("organizer.rs")];
+    let mut used = 0;
+    for s in sources {
+        for call in ["tr(\"", "trf(\""] {
+            for (at, _) in s.match_indices(call) {
+                let text = &s[at + call.len()..];
+                let key = text[..text.find('"').unwrap()].replace("\\\\", "\\");
+                assert!(keys.contains(&key.as_str()), "non traduit : {key}");
+                used += 1;
+            }
+        }
+    }
+    assert!(used > 140, "{used}");
+    let lists = o::auto_titles().into_iter().chain(o::VIRTUAL.iter().map(|v| v.1)).chain(ACCENTS.iter().map(|c| c.1)).chain(app::HOTKEYS.iter().map(|h| h.1))
+        .chain(crate::skins::FAMILIES).chain(crate::skins::SKINS.iter().map(|k| k.name))
+        .chain(["Avant rangement automatique", "Avant application des règles", "Avant restauration"]);
+    lists.for_each(|k| assert!(keys.contains(&k), "non traduit : {k}"));
+}
+
+#[test]
+fn language_changes_live_and_keeps_user_titles() {
+    let _u = ui();
+    dispatch(App::organize);
+    dispatch(|a| a.add_zone(one(vec![Tab::named("Mes trucs")])));
+    dispatch(App::open_settings);
+    let titles = || get(|a| o::static_tabs(&mut a.store.zones).map(|t| t.title.clone()).collect::<Vec<_>>());
+    assert_eq!(titles(), ["Documents", "Images", "Autres", "Mes trucs"]);
+    let rules = get(|a| a.store.rules.clone());
+    dispatch(|a| a.set_language("de"));
+    assert_eq!(titles(), ["Dokumente", "Bilder", "Andere", "Mes trucs"]);
+    // Les règles gardent leurs clés : le rangement marche dans toutes les langues.
+    assert_eq!(get(|a| a.store.rules.clone()), rules);
+    dispatch(App::apply_rules);
+    assert_eq!(get(|a| a.store.zones[0].tabs[0].items.len()), 2);
+    // Rendu de chaque page dans chaque langue ; les titres du menu tiennent dans leur colonne.
+    let dir = std::env::var("PARCELLES_RENDU").ok();
+    for (code, ..) in crate::lang::LANGUAGES {
+        dispatch(|a| a.set_language(code));
+        for page in 0..7 {
+            dispatch(|a| a.show_page(page));
+            if let Some(d) = &dir {
+                get(|a| a.settings.as_ref().unwrap().surface.as_ref().unwrap().save(&format!("{d}/{code}{page}.bmp")));
+            }
+        }
+        for p in crate::settings::PAGES {
+            let w = get(|a| a.gfx.measure(crate::lang::tr(p), crate::gfx::Font::Body, 9999.0).0);
+            assert!(w <= 156.0, "{code} : {p} ({w})");
+        }
+    }
+    dispatch(|a| a.set_language("fr"));
+    assert_eq!(titles(), ["Documents", "Images", "Autres", "Mes trucs"]);
 }

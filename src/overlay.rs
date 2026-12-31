@@ -4,6 +4,7 @@ use crate::config::{Tab, Zone};
 use crate::dialogs::ask;
 use crate::geometry::{rect, Rect};
 use crate::gfx::*;
+use crate::lang::tr;
 use crate::win::{self, Screen};
 use windows::core::w;
 use windows::Win32::Foundation::*;
@@ -36,7 +37,7 @@ impl Overlay {
         let _ = gfx.paint(&self.surface, s, |g| {
             let all = rc(0.0, 0.0, f.w as f32 / s, f.h as f32 / s);
             g.fill(all, 0.0, col("#0A0E0B", 0.45));
-            g.text("Tracez la zone en maintenant le bouton gauche. Échap pour annuler.", rc(0.0, 60.0, all.w, 24.0),
+            g.text(tr("Tracez la zone en maintenant le bouton gauche. Échap pour annuler."), rc(0.0, 60.0, all.w, 24.0),
                    Font::Strong, col("#FFFFFF", 1.0), Align::Center);
             if let Some(r) = self.rect() {
                 let r = rc(r.x as f32 / s, r.y as f32 / s, r.w as f32 / s, r.h as f32 / s);
@@ -88,7 +89,7 @@ impl App {
         let (x, y) = win::to_logical(r.x + s.full.x, r.y + s.full.y, &self.screens);
         let (w, h) = (((r.w as f32 / s.scale) as i32).max(180), ((r.h as f32 / s.scale) as i32).max(120));
         self.defer(move || {
-            if let Some(name) = ask("Nouvelle zone", "Nom de la zone", "Nouvelle zone") {
+            if let Some(name) = ask(tr("Nouvelle zone"), tr("Nom de la zone"), tr("Nouvelle zone")) {
                 dispatch(|a| a.add_zone(Zone { x, y, w, h, tabs: vec![Tab::named(&name)], ..Default::default() }));
             }
         });

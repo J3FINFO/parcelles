@@ -1,5 +1,6 @@
 //! Contenu du Bureau, règles de rangement et disposition automatique (sans interface).
 use crate::config::{Rule, Tab, Zone, ACCENTS};
+use crate::lang::tr;
 use std::collections::HashSet;
 use std::io::Read;
 use std::os::windows::fs::MetadataExt;
@@ -19,6 +20,11 @@ pub const FOLDERS: &str = CATEGORIES[0].0;
 const PROGRAMS: &str = CATEGORIES[1].0;
 const OTHERS: &str = CATEGORIES[6].0;
 const WEB: &str = "Sites web";
+const APPS: &str = "Applications";
+const OTHER_DOCUMENTS: &str = "Autres documents";
+const UNSORTED: &str = "Non classés";
+/// Suffixe que Windows donne aux raccourcis, selon sa langue.
+const SHORTCUT_SUFFIXES: [&str; 6] = [" - Raccourci", " - Shortcut", " - Acceso directo", " - Verknüpfung", " - Collegamento", " - Atalho"];
 
 /// Sous-catégories de documents, par extension : (nom, extensions)
 const DOCUMENT_KINDS: [(&str, &str); 4] = [
@@ -85,7 +91,7 @@ pub fn extension(p: &str) -> String {
 
 pub fn display_name(p: &str) -> String {
     if is_virtual(p) {
-        return VIRTUAL.iter().find(|v| v.0 == p).map_or(p, |v| v.1).to_string();
+        return VIRTUAL.iter().find(|v| v.0 == p).map_or(p, |v| tr(v.1)).to_string();
     }
     let name = file_name(p);
     match extension(p).as_str() {
@@ -108,6 +114,11 @@ pub fn list_folder(folder: &str) -> std::io::Result<Vec<String>> {
 /// Toutes les catégories proposées dans les règles, sous-catégories comprises.
 pub fn rule_categories() -> Vec<&'static str> {
     CATEGORIES.iter().filter(|c| c.0 != OTHERS).flat_map(|c| std::iter::once(c.0).chain(kinds(c.0))).collect()
+}
+
+/// Titres que le rangement automatique donne aux onglets.
+pub fn auto_titles() -> Vec<&'static str> {
+    rule_categories().into_iter().chain([OTHERS, APPS, OTHER_DOCUMENTS, UNSORTED]).collect()
 }
 
 fn kinds(category: &str) -> Vec<&'static str> {
@@ -159,7 +170,7 @@ pub fn classify(p: &str) -> (&'static str, Option<&'static str>) {
                 return (CATEGORIES[0].0, None);
             }
             // « Budget.xlsx - Raccourci » va avec les tableurs.
-            let c = by_ext(&extension(name.trim_end_matches(" - Raccourci").trim_end_matches(" - Shortcut")));
+            let c = by_ext(&extension(SHORTCUT_SUFFIXES.iter().find_map(|s| name.strip_suffix(s)).unwrap_or(&name)));
             if c.0 != OTHERS && c.0 != PROGRAMS { c } else { (PROGRAMS, program_kind(&name, &bytes)) }
         }
         // Un site reste un site, même si son adresse contient le nom d'un logiciel ; les jeux Steam ou Epic sont aussi des .url.
@@ -255,7 +266,7 @@ pub fn reconcile(zones: &mut Vec<Zone>, rules: &[Rule], free: &mut Vec<String>, 
         if id.is_none() && adopt_all {
             id = static_tabs(zones).find(|t| t.catch_all).map(|t| t.id.clone());
             if id.is_none() {
-                let t = Tab { catch_all: true, ..Tab::named("Non classés") };
+                let t = Tab { catch_all: true, ..Tab::named(tr(UNSORTED)) };
                 id = Some(t.id.clone());
                 zones.push(Zone { tabs: vec![t], ..Default::default() });
             }
@@ -296,7 +307,7 @@ pub fn apply_rules(zones: &mut [Zone], rules: &[Rule], desktop_items: &[String])
 
 /// Découpe une catégorie en onglets. Renvoie les onglets et leurs règles, de la plus précise à la plus large.
 fn split(category: &'static str, items: Vec<String>) -> (Vec<Tab>, Vec<Rule>) {
-    let tab = |title: &str, items| Tab { items, sort: "name".into(), ..Tab::named(title) };
+    let tab = |title: &str, items| Tab { items, sort: "name".into(), ..Tab::named(tr(title)) };
     let rule = |category: &str, t: &Tab| Rule { category: category.into(), pattern: String::new(), tab_id: t.id.clone() };
     let (mut tabs, mut rules, mut rest) = (vec![], vec![], items);
     let whole = rest.len() < SPLIT_FROM;
@@ -312,8 +323,8 @@ fn split(category: &'static str, items: Vec<String>) -> (Vec<Tab>, Vec<Rule>) {
     if tabs.is_empty() || !rest.is_empty() {
         let title = match category {
             _ if tabs.is_empty() => category,
-            PROGRAMS => "Applications",
-            _ => "Autres documents",
+            PROGRAMS => APPS,
+            _ => OTHER_DOCUMENTS,
         };
         let t = tab(title, rest);
         rules.push(rule(category, &t));

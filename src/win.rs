@@ -340,7 +340,7 @@ pub fn pick_folder() -> Option<String> {
     unsafe {
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         d.SetOptions(d.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
-        d.SetTitle(w!("Dossier à afficher")).ok()?;
+        d.SetTitle(&HSTRING::from(crate::lang::tr("Dossier à afficher"))).ok()?;
         d.Show(None).ok()?;
         let p = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let s = p.to_string().ok();

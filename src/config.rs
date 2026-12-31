@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const APP_NAME: &str = "Parcelles";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const BUILD_DATE: &str = "31/12/2026 14:47";
+pub const BUILD_DATE: &str = "31/12/2026 15:59";
 pub const ACCENTS: [(&str, &str); 8] = [
     ("#8DBF67", "Mousse"), ("#4FB3A5", "Lagune"), ("#5C9DE0", "Ciel"), ("#A58BE0", "Lavande"),
     ("#DE7FA7", "Rose"), ("#E2725B", "Brique"), ("#E3A94B", "Ocre"), ("#A9B0A6", "Pierre"),
@@ -37,7 +37,7 @@ pub struct Tab {
 
 impl Default for Tab {
     fn default() -> Self {
-        Tab { title: "Nouvelle zone".into(), kind: "static".into(), items: vec![], path: String::new(),
+        Tab { title: crate::lang::tr("Nouvelle zone").into(), kind: "static".into(), items: vec![], path: String::new(),
               sort: "manual".into(), view: "icons".into(), catch_all: false, id: new_id() }
     }
 }
@@ -97,6 +97,8 @@ pub struct Rule {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Code de langue ; vide = celle de Windows.
+    pub language: String,
     pub theme: String,
     /// Nom du skin des zones ; vide = habillage d'origine, qui suit le thème.
     pub skin: String,
@@ -115,7 +117,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: "dark".into(), skin: String::new(), accent: ACCENTS[0].0.into(), opacity: 62, blur: true,
+        Settings { language: String::new(), theme: "dark".into(), skin: String::new(), accent: ACCENTS[0].0.into(), opacity: 62, blur: true,
                    icon_size: 48, show_labels: true, hide_native: false, dblclick_hide: true,
                    hover_expand: true, snap: true, animations: true, welcomed: false }
     }

@@ -4,6 +4,7 @@ use crate::dialogs::{ask, confirm, warn};
 use crate::geometry::Rect;
 use crate::gfx::Gfx;
 use crate::icons::Icons;
+use crate::lang::{self, tr, trf};
 use crate::menu::Menu;
 use crate::organizer::{self, is_virtual, norm, parent, static_tabs};
 use crate::overlay::Overlay;
@@ -94,6 +95,7 @@ pub fn modal<R>(f: impl FnOnce() -> R) -> R {
 }
 
 pub fn start(store: Store, fake_desktop: Option<String>) -> Result<()> {
+    lang::set(&store.settings.language);
     unsafe {
         let class = w!("ParcellesControl");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: win::instance(), lpszClassName: class, ..Default::default() });
@@ -166,7 +168,7 @@ impl App {
     }
     fn save(&mut self) {
         if let Err(e) = self.store.save() {
-            self.defer(move || warn(&format!("Impossible d'enregistrer la configuration : {e}")));
+            self.defer(move || warn(&trf("Impossible d'enregistrer la configuration : {}", &e.to_string())));
         }
     }
     /// À appeler après toute modification des zones ou des règles.
@@ -277,7 +279,7 @@ impl App {
             self.timer(T_SYNC, 30_000);
         }
         if now && !done.refused.is_empty() {
-            self.defer(move || warn(&format!("Ces éléments, protégés par Windows ou ouverts dans un logiciel, restent aussi sur le Bureau : {}.", done.refused.join(", "))));
+            self.defer(move || warn(&trf("Ces éléments, protégés par Windows ou ouverts dans un logiciel, restent aussi sur le Bureau : {}.", &done.refused.join(", "))));
         }
         self.rebuild();
     }
@@ -386,6 +388,27 @@ impl App {
         self.commit();
     }
 
+    /// Change de langue (vide : celle de Windows). Les onglets créés par le rangement automatique
+    /// et gardés sous leur nom d'origine suivent ; ceux que l'utilisateur a nommés ne changent pas.
+    pub fn set_language(&mut self, code: &str) {
+        let known = organizer::auto_titles();
+        let keys: Vec<Option<&str>> = self.store.zones.iter().flat_map(|z| &z.tabs)
+            .map(|t| if t.is_portal() { None } else { lang::key_of(&t.title, &known) }).collect();
+        lang::set(code);
+        self.store.settings.language = code.into();
+        for (t, key) in self.store.zones.iter_mut().flat_map(|z| z.tabs.iter_mut()).zip(keys) {
+            if let Some(k) = key {
+                t.title = tr(k).into();
+            }
+        }
+        if let Some(s) = &self.settings {
+            crate::settings::set_title(s.hwnd);
+        }
+        self.settings_dirty = true;
+        self.commit();
+        self.rebuild();
+    }
+
     /// Applique un skin (vide : habillage d'origine). Opacité, flou et couleur restent réglables ensuite.
     pub fn set_skin(&mut self, name: &str) {
         let s = &mut self.store.settings;
@@ -421,7 +444,7 @@ impl App {
             return;
         }
         let Some(s) = self.screens.iter().find(|s| s.primary) else { return };
-        let tab = Tab { sort: "name".into(), ..Tab::named(organizer::FOLDERS) };
+        let tab = Tab { sort: "name".into(), ..Tab::named(tr(organizer::FOLDERS)) };
         self.store.rules.push(Rule { category: organizer::FOLDERS.into(), pattern: String::new(), tab_id: tab.id.clone() });
         let x = s.full.x + (((s.work.x + s.work.w - s.full.x) as f32 / s.scale) as i32 - 440).max(20);
         let y = s.full.y + ((s.work.y - s.full.y) as f32 / s.scale) as i32 + 20;
@@ -581,7 +604,7 @@ impl App {
             self.toggle_peek();
         }
         self.defer(move || if !win::shell_execute(&e.path, verb) {
-            warn(&format!("Impossible d'ouvrir « {} ».", e.name));
+            warn(&trf("Impossible d'ouvrir « {} ».", &e.name));
         });
     }
 
@@ -589,10 +612,10 @@ impl App {
         let ext = organizer::file_name(&e.path).strip_prefix(e.name.as_str()).unwrap_or("");
         let new = format!("{}\\{name}{ext}", parent(&e.path).trim_end_matches('\\'));
         if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-            return Err("caractère interdit dans le nom".into());
+            return Err(tr("caractère interdit dans le nom").into());
         }
         if Path::new(&new).exists() && norm(&new) != norm(&e.path) {
-            return Err("ce nom est déjà utilisé".into());
+            return Err(tr("ce nom est déjà utilisé").into());
         }
         std::fs::rename(&e.path, &new).map_err(|e| e.to_string())?;
         let old = norm(&e.path);
@@ -625,18 +648,19 @@ pub fn new_portal(zone: Option<String>) {
 
 pub fn confirm_remove(tab: String) {
     let Some(Some((t, native))) = with(|a| { let n = a.store.settings.hide_native; a.find_tab(&tab).map(|t| (t.clone(), n)) }) else { return };
-    let mut text = format!("Supprimer « {} » ?\n\nAucun fichier n'est effacé.", t.title);
+    let mut text = format!("{}\n\n{}", trf("Supprimer « {} » ?", &t.title), tr("Aucun fichier n'est effacé."));
     if !t.is_portal() && !t.items.is_empty() {
-        text += if native { " Ses éléments rejoindront une autre zone." } else { " Ce qui a quitté le Bureau y revient." };
+        text += " ";
+        text += if native { tr("Ses éléments rejoindront une autre zone.") } else { tr("Ce qui a quitté le Bureau y revient.") };
     }
-    if confirm("Supprimer", &text, "Supprimer") {
+    if confirm(tr("Supprimer"), &text, tr("Supprimer")) {
         dispatch(|a| a.remove_tab(&tab));
     }
 }
 
 fn rename_tab(tab: String) {
     let Some(Some(old)) = with(|a| a.find_tab(&tab).map(|t| t.title.clone())) else { return };
-    if let Some(n) = ask("Renommer", "Nouveau nom", &old) {
+    if let Some(n) = ask(tr("Renommer"), tr("Nouveau nom"), &old) {
         dispatch(|a| {
             if let Some(t) = a.find_tab(&tab) {
                 t.title = n;
@@ -654,14 +678,14 @@ pub fn quit() {
 fn tray_menu() {
     let Some((peek, hidden)) = with(|a| (a.peeking, a.hidden)) else { return };
     let m = Menu::new();
-    m.item("Tracer une zone…", || dispatch(App::draw_zone));
-    m.item("Afficher un dossier dans une zone…", || new_portal(None));
+    m.item(tr("Tracer une zone…"), || dispatch(App::draw_zone));
+    m.item(tr("Afficher un dossier dans une zone…"), || new_portal(None));
     m.separator();
-    m.check("Zones au premier plan\tCtrl+Alt+P", peek, || dispatch(App::toggle_peek));
-    m.check("Masquer les zones\tCtrl+Alt+H", hidden, || dispatch(App::toggle_hidden));
+    m.check(&format!("{}\tCtrl+Alt+P", tr("Zones au premier plan")), peek, || dispatch(App::toggle_peek));
+    m.check(&format!("{}\tCtrl+Alt+H", tr("Masquer les zones")), hidden, || dispatch(App::toggle_hidden));
     m.separator();
-    m.item("Réglages…", || dispatch(App::open_settings));
-    m.item("Quitter", quit);
+    m.item(tr("Réglages…"), || dispatch(App::open_settings));
+    m.item(tr("Quitter"), quit);
     m.popup(win::cursor());
 }
 
@@ -679,34 +703,34 @@ pub fn zone_menu(id: &str, tab: usize, pos: (i32, i32)) {
     let on_tab = |f: Box<dyn FnOnce(&mut Tab)>| { let tid = tid.clone(); move || dispatch(|a| { if let Some(t) = a.find_tab(&tid) { f(t) } a.commit(); a.rebuild(); }) };
     let on_zone = |f: Box<dyn FnOnce(&mut Zone)>| { let zid = zid.clone(); move || dispatch(|a| { if let Some(z) = a.store.zone_mut(&zid) { f(z) } a.commit(); a.rebuild(); }) };
     let m = Menu::new();
-    m.item("Renommer…", { let t = tid.clone(); || rename_tab(t) });
+    m.item(tr("Renommer…"), { let t = tid.clone(); || rename_tab(t) });
     if t.is_portal() {
-        m.item("Ouvrir dans l'Explorateur", move || { win::shell_execute(&folder, None); });
+        m.item(tr("Ouvrir dans l'Explorateur"), move || { win::shell_execute(&folder, None); });
     }
-    let s = m.sub("Affichage");
-    for (v, l) in [("icons", "Icônes"), ("list", "Liste")] {
+    let s = m.sub(tr("Affichage"));
+    for (v, l) in [("icons", tr("Icônes")), ("list", tr("Liste"))] {
         s.radio(l, t.view == v, on_tab(Box::new(move |t| t.view = v.into())));
     }
-    let s = m.sub("Trier par");
+    let s = m.sub(tr("Trier par"));
     for (v, l) in &SORTS[t.is_portal() as usize..] {
-        s.radio(l, t.sort == *v, on_tab(Box::new(move |t| t.sort = v.to_string())));
+        s.radio(tr(l), t.sort == *v, on_tab(Box::new(move |t| t.sort = v.to_string())));
     }
-    let s = m.sub("Couleur");
+    let s = m.sub(tr("Couleur"));
     for (v, l) in [("", "Couleur générale")].iter().chain(&ACCENTS) {
-        s.radio(l, z.accent == *v, on_zone(Box::new(move |z| z.accent = v.to_string())));
+        s.radio(tr(l), z.accent == *v, on_zone(Box::new(move |z| z.accent = v.to_string())));
     }
-    m.check("Verrouiller la position", z.locked, on_zone(Box::new(|z| z.locked = !z.locked)));
+    m.check(tr("Verrouiller la position"), z.locked, on_zone(Box::new(|z| z.locked = !z.locked)));
     if !t.is_portal() {
         let (tid, on) = (tid.clone(), !t.catch_all);
-        m.check("Recevoir les éléments non classés", t.catch_all, move || dispatch(|a| {
+        m.check(tr("Recevoir les éléments non classés"), t.catch_all, move || dispatch(|a| {
             static_tabs(&mut a.store.zones).for_each(|t| t.catch_all = on && t.id == tid);
             a.commit();
         }));
     }
     m.separator();
-    m.item("Ajouter un onglet…", {
+    m.item(tr("Ajouter un onglet…"), {
         let zid = zid.clone();
-        move || if let Some(n) = ask("Nouvel onglet", "Nom de l'onglet", "Nouvel onglet") {
+        move || if let Some(n) = ask(tr("Nouvel onglet"), tr("Nom de l'onglet"), tr("Nouvel onglet")) {
             dispatch(|a| {
                 if let Some(z) = a.store.zone_mut(&zid) {
                     z.tabs.push(Tab::named(&n));
@@ -717,9 +741,9 @@ pub fn zone_menu(id: &str, tab: usize, pos: (i32, i32)) {
             });
         }
     });
-    m.item("Ajouter un dossier en onglet…", { let z = zid.clone(); || new_portal(Some(z)) });
+    m.item(tr("Ajouter un dossier en onglet…"), { let z = zid.clone(); || new_portal(Some(z)) });
     if !others.is_empty() {
-        let s = m.sub("Fusionner avec");
+        let s = m.sub(tr("Fusionner avec"));
         for (o, title) in others {
             let zid = zid.clone();
             s.item(&title, move || dispatch(|a| a.merge(&zid, &o)));
@@ -728,12 +752,12 @@ pub fn zone_menu(id: &str, tab: usize, pos: (i32, i32)) {
     let several = z.tabs.len() > 1;
     if several {
         let zid = zid.clone();
-        m.item("Détacher cet onglet", move || dispatch(|a| a.detach(&zid, tab)));
+        m.item(tr("Détacher cet onglet"), move || dispatch(|a| a.detach(&zid, tab)));
     }
     m.separator();
-    m.item("Tracer une nouvelle zone…", || dispatch(App::draw_zone));
-    m.item("Réglages…", || dispatch(App::open_settings));
-    m.item(if several { "Supprimer cet onglet…" } else { "Supprimer la zone…" }, move || confirm_remove(tid));
+    m.item(tr("Tracer une nouvelle zone…"), || dispatch(App::draw_zone));
+    m.item(tr("Réglages…"), || dispatch(App::open_settings));
+    m.item(if several { tr("Supprimer cet onglet…") } else { tr("Supprimer la zone…") }, move || confirm_remove(tid));
     m.popup(pos);
 }
 
@@ -758,20 +782,20 @@ pub fn item_menu(id: &str, pos: (i32, i32)) {
         })
     };
     let m = Menu::new();
-    m.item("Ouvrir", open(sel.clone(), None));
+    m.item(tr("Ouvrir"), open(sel.clone(), None));
     if one && first.path == organizer::RECYCLE_BIN {
-        m.item("Vider la corbeille…", win::empty_recycle_bin);
+        m.item(tr("Vider la corbeille…"), win::empty_recycle_bin);
     }
     if one && !real.is_empty() {
         if ["exe", "lnk", "bat", "cmd", "msi"].contains(&organizer::extension(&first.path).as_str()) {
-            m.item("Exécuter en tant qu'administrateur", open(sel.clone(), Some("runas")));
+            m.item(tr("Exécuter en tant qu'administrateur"), open(sel.clone(), Some("runas")));
         }
         let p = first.path.clone();
-        m.item("Afficher dans l'Explorateur", move || win::show_in_explorer(&p));
+        m.item(tr("Afficher dans l'Explorateur"), move || win::show_in_explorer(&p));
     }
     if !tab.is_portal() {
         if !targets.is_empty() {
-            let s = m.sub("Ranger dans");
+            let s = m.sub(tr("Ranger dans"));
             for (t, title) in targets {
                 let all = all.clone();
                 s.item(&title, move || dispatch(|a| a.assign(&all, &t, None)));
@@ -780,7 +804,7 @@ pub fn item_menu(id: &str, pos: (i32, i32)) {
         if !real.is_empty() && real.iter().all(|p| !dirs.contains(&norm(parent(p)))) {
             let (real, tid) = (real.clone(), tab.id.clone());
             let stored = with(|a| a.own_dirs()).is_some_and(|own| real.iter().any(|p| own.iter().any(|d| norm(d) == norm(parent(p)))));
-            m.item(if stored { "Remettre sur le Bureau" } else { "Retirer de la zone" }, move || dispatch(|a| {
+            m.item(if stored { tr("Remettre sur le Bureau") } else { tr("Retirer de la zone") }, move || dispatch(|a| {
                 if let Some(t) = a.find_tab(&tid) {
                     t.items.retain(|p| !real.contains(p));
                 }
@@ -792,22 +816,22 @@ pub fn item_menu(id: &str, pos: (i32, i32)) {
     if real.len() == sel.len() {
         m.separator();
         let text = real.join("\r\n");
-        m.item("Copier le chemin", move || win::copy_text(&text));
+        m.item(tr("Copier le chemin"), move || win::copy_text(&text));
         if one {
             let e = first.clone();
-            m.item("Renommer…", move || {
-                let Some(n) = ask("Renommer", "Nouveau nom", &e.name).filter(|n| *n != e.name) else { return };
+            m.item(tr("Renommer…"), move || {
+                let Some(n) = ask(tr("Renommer"), tr("Nouveau nom"), &e.name).filter(|n| *n != e.name) else { return };
                 let mut error = None;
                 dispatch(|a| error = a.rename(&e, &n).err());
                 if let Some(e) = error {
-                    warn(&format!("Renommage impossible : {e}."));
+                    warn(&trf("Renommage impossible : {}.", &e));
                 }
             });
         }
-        m.item("Mettre à la corbeille", move || { win::file_operation(FileOp::Recycle, &real, ""); });
+        m.item(tr("Mettre à la corbeille"), move || { win::file_operation(FileOp::Recycle, &real, ""); });
         if one {
             m.separator();
-            m.item("Propriétés", open(vec![first], Some("properties")));
+            m.item(tr("Propriétés"), open(vec![first], Some("properties")));
         }
     }
     m.popup(pos);
