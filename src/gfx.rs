@@ -1,5 +1,5 @@
 //! Dessin Direct2D / DirectWrite dans une image mémoire. Coordonnées logiques (96 ppp).
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use windows::core::{Result, BOOL, HSTRING};
 use windows::Win32::Foundation::RECT;
@@ -59,7 +59,6 @@ pub fn col(hex: &str, alpha: f32) -> Color {
 }
 
 pub struct Theme {
-    pub dark: bool,
     pub bg: &'static str,
     pub card: &'static str,
     pub field: &'static str,
@@ -71,9 +70,9 @@ pub struct Theme {
     pub ink: &'static str,
 }
 
-pub const DARK: Theme = Theme { dark: true, bg: "#171A18", card: "#1F2421", field: "#2A302C", hover: "#333A35",
+pub const DARK: Theme = Theme { bg: "#171A18", card: "#1F2421", field: "#2A302C", hover: "#333A35",
     line: "#363E38", text: "#E9EDE7", muted: "#99A49B", zone: "#131714", ink: "#FFFFFF" };
-pub const LIGHT: Theme = Theme { dark: false, bg: "#F1F3EE", card: "#FFFFFF", field: "#E8EBE4", hover: "#DCE1D7",
+pub const LIGHT: Theme = Theme { bg: "#F1F3EE", card: "#FFFFFF", field: "#E8EBE4", hover: "#DCE1D7",
     line: "#D3D9CE", text: "#1D231F", muted: "#626D64", zone: "#F7F9F4", ink: "#000000" };
 
 pub fn theme(name: &str) -> &'static Theme {
@@ -145,7 +144,6 @@ pub enum Font {
     Body,
     Strong,
     Title,
-    Small,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -159,7 +157,9 @@ pub struct Gfx {
     factory: ID2D1Factory,
     rt: ID2D1DCRenderTarget,
     dw: IDWriteFactory,
-    formats: HashMap<Font, (IDWriteTextFormat, IDWriteInlineObject)>,
+    formats: RefCell<HashMap<(Font, &'static str), (IDWriteTextFormat, IDWriteInlineObject)>>,
+    /// Police du skin en cours, pour le texte courant ; vide : celle de Windows.
+    family: Cell<&'static str>,
     round: ID2D1StrokeStyle,
     scale: Cell<f32>,
 }
@@ -180,29 +180,43 @@ impl Gfx {
                 startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND,
                 lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 1.0, ..Default::default()
             }, None)?;
-            let mut fonts = None;
-            dw.GetSystemFontCollection(&mut fonts, false)?;
-            let family = |wanted: &str| {
-                let (mut i, mut ok) = (0, BOOL(0));
-                if let Some(f) = &fonts {
-                    let _ = f.FindFamilyName(&HSTRING::from(wanted), &mut i, &mut ok);
-                }
-                HSTRING::from(if ok.as_bool() { wanted } else { "Segoe UI" })
-            };
-            let mut formats = HashMap::new();
-            for (font, name, weight, size) in [
-                (Font::Body, "Segoe UI Variable Text", DWRITE_FONT_WEIGHT_NORMAL, 13.0),
-                (Font::Strong, "Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0),
-                (Font::Title, "Segoe UI Variable Display", DWRITE_FONT_WEIGHT_SEMI_BOLD, 24.0),
-                (Font::Small, "Segoe UI Variable Text", DWRITE_FONT_WEIGHT_NORMAL, 12.0),
-            ] {
-                let f = dw.CreateTextFormat(&family(name), None, weight, DWRITE_FONT_STYLE_NORMAL,
-                                            DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from("fr-fr"))?;
-                let dots = dw.CreateEllipsisTrimmingSign(&f)?;
-                formats.insert(font, (f, dots));
-            }
-            Ok(Gfx { factory, rt, dw, formats, round, scale: Cell::new(1.0) })
+            Ok(Gfx { factory, rt, dw, formats: Default::default(), family: Cell::new(""), round, scale: Cell::new(1.0) })
         }
+    }
+
+    fn format(&self, font: Font) -> Option<(IDWriteTextFormat, IDWriteInlineObject)> {
+        let skin = if matches!(font, Font::Body | Font::Strong) { self.family.get() } else { "" };
+        if let Some(f) = self.formats.borrow().get(&(font, skin)) {
+            return Some(f.clone());
+        }
+        let (name, weight, size) = match font {
+            Font::Body => ("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_NORMAL, 13.0),
+            Font::Strong => ("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0),
+            Font::Title => ("Segoe UI Variable Display", DWRITE_FONT_WEIGHT_SEMI_BOLD, 24.0),
+        };
+        unsafe {
+            let mut fonts = None;
+            let _ = self.dw.GetSystemFontCollection(&mut fonts, false);
+            let exists = |n: &str| fonts.as_ref().is_some_and(|f| {
+                let (mut i, mut ok) = (0, BOOL(0));
+                let _ = f.FindFamilyName(&HSTRING::from(n), &mut i, &mut ok);
+                ok.as_bool()
+            });
+            let family = [skin, name].into_iter().find(|n| !n.is_empty() && exists(n)).unwrap_or("Segoe UI");
+            let f = self.dw.CreateTextFormat(&HSTRING::from(family), None, weight, DWRITE_FONT_STYLE_NORMAL,
+                                             DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from("fr-fr")).ok()?;
+            let dots = self.dw.CreateEllipsisTrimmingSign(&f).ok()?;
+            self.formats.borrow_mut().insert((font, skin), (f.clone(), dots.clone()));
+            Some((f, dots))
+        }
+    }
+
+    /// Exécute `f` avec la police d'un skin.
+    pub fn with_family<R>(&self, family: &'static str, f: impl FnOnce() -> R) -> R {
+        let old = self.family.replace(family);
+        let r = f();
+        self.family.set(old);
+        r
     }
 
     /// Dessine dans `s` ; `scale` convertit les unités logiques en pixels.
@@ -225,6 +239,23 @@ impl Gfx {
     pub fn fill(&self, r: Rc, radius: f32, c: Color) {
         let rr = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius };
         unsafe { self.rt.FillRoundedRectangle(&rr, &self.brush(c)) }
+    }
+
+    /// Rectangle arrondi en dégradé, vertical ou horizontal.
+    pub fn gradient(&self, r: Rc, radius: f32, from: Color, to: Color, vertical: bool) {
+        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: from }, D2D1_GRADIENT_STOP { position: 1.0, color: to }];
+        let end = if vertical { Vector2 { X: r.x, Y: r.b() } } else { Vector2 { X: r.r(), Y: r.y } };
+        let rr = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius };
+        unsafe {
+            let brush = self.rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).and_then(|c| {
+                let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: r.x, Y: r.y }, endPoint: end };
+                self.rt.CreateLinearGradientBrush(&p, None, &c)
+            });
+            match brush {
+                Ok(b) => self.rt.FillRoundedRectangle(&rr, &b),
+                Err(_) => self.fill(r, radius, from),
+            }
+        }
     }
 
     pub fn stroke(&self, r: Rc, radius: f32, c: Color, width: f32) {
@@ -271,7 +302,7 @@ impl Gfx {
     }
 
     fn layout(&self, text: &str, font: Font, w: f32, h: f32, wrap: bool) -> Option<IDWriteTextLayout> {
-        let (format, dots) = &self.formats[&font];
+        let (format, dots) = &self.format(font)?;
         let utf: Vec<u16> = text.encode_utf16().collect();
         unsafe {
             let l = self.dw.CreateTextLayout(&utf, format, w.max(1.0), h.max(1.0)).ok()?;

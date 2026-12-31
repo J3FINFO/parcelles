@@ -2,6 +2,11 @@
 //!
 //! CHANGELOG
 //! ---------
+//! 1.3.0 (31/12/2026 14:47)
+//!   - 50 skins pour les zones (moderne, fluo, classique, old school, fantaisie), à choisir
+//!     dans une galerie de vignettes ; l'opacité et la couleur restent réglables.
+//!   - Un dossier du Bureau glissé dans une zone est déplacé dans « Documents\Parcelles » et
+//!     revient quand on l'en retire ; les règles automatiques ne déplacent jamais un dossier.
 //! 1.2.0 (31/12/2026 14:37)
 //!   - Les fichiers placés dans une zone quittent le Bureau pour « Documents\Parcelles »,
 //!     sans jamais écraser un homonyme, et y reviennent quand on les retire de la zone.
@@ -38,6 +43,7 @@ mod menu;
 mod organizer;
 mod overlay;
 mod settings;
+mod skins;
 mod transfer;
 #[cfg(test)]
 mod tests;

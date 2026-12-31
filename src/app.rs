@@ -8,7 +8,7 @@ use crate::menu::Menu;
 use crate::organizer::{self, is_virtual, norm, parent, static_tabs};
 use crate::overlay::Overlay;
 use crate::settings::SettingsWin;
-use crate::transfer;
+use crate::{skins, transfer};
 use crate::win::{self, FileOp, Screen, Watch};
 use crate::zone::{self, entry, Entry, ZoneWin};
 use std::cell::RefCell;
@@ -59,6 +59,8 @@ pub struct App {
     tip: HWND,
     /// Une action de l'utilisateur vient de ranger des éléments : signaler les refus.
     report: bool,
+    /// Éléments que l'utilisateur vient de placer lui-même dans une zone.
+    asked: HashSet<String>,
     /// Bureau de remplacement (essais) : le vrai n'est alors ni lu ni modifié.
     fake_desktop: Option<String>,
 }
@@ -104,7 +106,7 @@ pub fn start(store: Store, fake_desktop: Option<String>) -> Result<()> {
         let app = App {
             hwnd, store, gfx: Gfx::new()?, icons: Icons::new(hwnd, MSG_ICONS), zones: vec![], settings: None, settings_dirty: false,
             overlays: vec![], screens: win::screens(), hidden: false, peeking: false, modal: 0, refused, drag: None,
-            queue: VecDeque::new(), clicks: Default::default(), watches: vec![], listings: Default::default(), tip, report: false, fake_desktop,
+            queue: VecDeque::new(), clicks: Default::default(), watches: vec![], listings: Default::default(), tip, report: false, asked: HashSet::new(), fake_desktop,
         };
         APP.set(Some(app));
         SetTimer(Some(hwnd), T_TICK, 300, None);
@@ -248,7 +250,7 @@ impl App {
         };
         let dirs = self.desktop_dirs();
         let (reserve, files) = (self.store.reserve(), self.files_dir());
-        let now = std::mem::take(&mut self.report);
+        let (now, asked) = (std::mem::take(&mut self.report), std::mem::take(&mut self.asked));
         let Store { zones, rules, free, moved, settings, .. } = &mut self.store;
         // Avant tout classement, sinon les règles reprendraient aussitôt ce qui vient d'être retiré.
         let back = dirs.first().map_or(vec![], |d| transfer::release_files(zones, moved, d));
@@ -256,7 +258,7 @@ impl App {
         items.extend(back.iter().cloned());
         free.extend(back);
         changed |= organizer::reconcile(zones, rules, free, &items, &dirs, settings.hide_native);
-        let done = transfer::collect(zones, &dirs, &reserve, files.as_deref(), now);
+        let done = transfer::collect(zones, &dirs, &reserve, files.as_deref(), now, &asked);
         // Le premier dossier est le Bureau personnel, toujours accessible en écriture.
         let back = dirs.first().map_or(vec![], |d| transfer::release(zones, d, &reserve));
         changed |= done.moved > 0 || !back.is_empty();
@@ -323,7 +325,8 @@ impl App {
         let missing: Vec<String> = store.zones.iter().map(|z| z.id.clone()).filter(|id| !self.zones.iter().any(|w| w.id == *id)).collect();
         for id in missing {
             let Some(w) = zone::create(&id) else { continue };
-            win::set_blur(w.hwnd, self.store.settings.blur);
+            let k = skins::current(&self.store.settings);
+            win::set_blur(w.hwnd, self.store.settings.blur && k.can_blur(), k.radius);
             self.zones.push(w);
             let i = self.zones.len() - 1;
             self.place(i);
@@ -372,14 +375,31 @@ impl App {
     pub fn restyle(&mut self) {
         let dark = self.store.settings.theme != "light";
         win::dark_menus(dark);
+        let k = skins::current(&self.store.settings);
         for z in &mut self.zones {
-            win::set_blur(z.hwnd, self.store.settings.blur);
+            win::set_blur(z.hwnd, self.store.settings.blur && k.can_blur(), k.radius);
             z.dirty = true;
         }
         if let Some(s) = &self.settings {
             win::dark_titlebar(s.hwnd, dark);
         }
         self.commit();
+    }
+
+    /// Applique un skin (vide : habillage d'origine). Opacité, flou et couleur restent réglables ensuite.
+    pub fn set_skin(&mut self, name: &str) {
+        let s = &mut self.store.settings;
+        s.skin = name.into();
+        if let Some(k) = skins::find(name) {
+            s.theme = if k.dark { "dark" } else { "light" }.into();
+            (s.accent, s.opacity, s.blur) = (k.accent.into(), k.opacity, k.blur);
+            // Les couleurs propres aux zones jureraient avec celles du skin.
+            self.store.zones.iter_mut().for_each(|z| z.accent.clear());
+        } else {
+            let d = Settings::default();
+            (s.accent, s.opacity, s.blur) = (d.accent, d.opacity, d.blur);
+        }
+        self.restyle();
     }
 
     pub fn set_hide_native(&mut self, on: bool) {
@@ -477,6 +497,9 @@ impl App {
             z.tabs.retain(Tab::is_portal);
             z.active = 0;
         }
+        if skins::find(&self.store.settings.skin).is_some() {
+            zones.iter_mut().for_each(|z| z.accent.clear());
+        }
         zones.extend(self.store.zones.drain(..).filter(|z| !z.tabs.is_empty()));
         (self.store.zones, self.store.rules) = (zones, rules);
         self.store.free.clear();
@@ -518,6 +541,8 @@ impl App {
         let row = row - t.items[..row].iter().filter(|p| keys.contains(&norm(p))).count();
         static_tabs(&mut self.store.zones).for_each(|t| t.items.retain(|p| !keys.contains(&norm(p))));
         self.find_tab(tab).unwrap().items.splice(row..row, paths);
+        // Un dossier ne quitte le Bureau que s'il est placé ici par l'utilisateur, jamais par une règle.
+        self.asked = keys;
         self.report = true;
         self.commit();
         self.sync();
@@ -602,7 +627,7 @@ pub fn confirm_remove(tab: String) {
     let Some(Some((t, native))) = with(|a| { let n = a.store.settings.hide_native; a.find_tab(&tab).map(|t| (t.clone(), n)) }) else { return };
     let mut text = format!("Supprimer « {} » ?\n\nAucun fichier n'est effacé.", t.title);
     if !t.is_portal() && !t.items.is_empty() {
-        text += if native { " Ses éléments rejoindront une autre zone." } else { " Ses raccourcis et ses fichiers reviennent sur le Bureau." };
+        text += if native { " Ses éléments rejoindront une autre zone." } else { " Ce qui a quitté le Bureau y revient." };
     }
     if confirm("Supprimer", &text, "Supprimer") {
         dispatch(|a| a.remove_tab(&tab));

@@ -389,15 +389,15 @@ fn settings_pages_and_clicks() {
     let _u = ui();
     dispatch(App::organize);
     dispatch(App::open_settings);
-    for i in 0..6 {
+    for i in 0..7 {
         dispatch(|a| a.show_page(i));
     }
-    // Clavier : la première position après les 6 pages est le bouton « Quitter » de « À propos » ;
-    // sur « Apparence », on descend jusqu'au curseur d'opacité (6 pages, thème, 8 couleurs).
+    // Clavier : la première position après les 7 pages est le bouton « Quitter » de « À propos » ;
+    // sur « Apparence », on descend jusqu'au curseur d'opacité (7 pages, thème, 8 couleurs).
     dispatch(|a| a.show_page(1));
     let h = get(|a| a.settings.as_ref().unwrap().hwnd);
     let key = |k: usize| unsafe { SendMessageW(h, WM_KEYDOWN, Some(WPARAM(k)), Some(LPARAM(0))); };
-    (0..16).for_each(|_| key(0x09));
+    (0..17).for_each(|_| key(0x09));
     key(0x27);
     assert_eq!(get(|a| a.store.settings.opacity), 63);
     key(0x09);
@@ -482,7 +482,7 @@ fn render_settings() {
     let _u = ui();
     dispatch(App::organize);
     dispatch(App::open_settings);
-    for page in 0..6 {
+    for page in 0..7 {
         dispatch(|a| {
             a.settings.as_mut().unwrap().rule_cat = o::PATTERN.into();
             a.show_page(page);
@@ -639,4 +639,80 @@ fn new_and_open_files_wait() {
     drop(lock);
     dispatch(App::sync);
     assert!(!exists(&new) && get(|a| all(&mut a.store.zones)).contains(&u.t.filed("nouveau.docx")));
+}
+
+#[test]
+fn folder_placed_by_hand_is_moved() {
+    let u = ui();
+    std::fs::write(format!("{}\\note.txt", u.t.path("dossier")), "contenu").unwrap();
+    std::fs::create_dir_all(u.t.filed("dossier")).unwrap(); // homonyme déjà présent
+    let (t, portal) = (Tab::named("A"), Tab { kind: "portal".into(), path: u.t.path("dossier"), ..Tab::named("P") });
+    let (id, pid) = (t.id.clone(), portal.id.clone());
+    dispatch(|a| a.add_zone(one(vec![t])));
+    dispatch(|a| a.add_zone(one(vec![portal])));
+    dispatch(|a| a.assign(&[u.t.path("dossier")], &id, None));
+    let to = u.t.filed("dossier (2)");
+    assert!(!exists(&u.t.path("dossier")) && exists(&format!("{to}\\note.txt")));
+    assert_eq!(get(|a| a.find_tab(&id).unwrap().items.clone()), [to.clone()]);
+    // La zone qui affichait ce dossier le suit.
+    assert_eq!(get(|a| a.find_tab(&pid).unwrap().path.clone()), to);
+    // Zone supprimée : le dossier revient avec son contenu ; l'homonyme n'a pas bougé.
+    dispatch(|a| a.remove_tab(&id));
+    assert!(exists(&format!("{}\\note.txt", u.t.path("dossier (2)"))) && exists(&u.t.filed("dossier")));
+}
+
+#[test]
+fn folder_placed_by_a_rule_stays() {
+    let u = ui();
+    dispatch(|a| a.set_hide_native(true));
+    dispatch(App::sync);
+    assert!(exists(&u.t.path("dossier")));
+}
+
+#[test]
+fn skins_are_complete_and_apply() {
+    use crate::skins::{self, FAMILIES, SKINS};
+    let hex = |c: &str| c.len() == 7 && c.starts_with('#') && u32::from_str_radix(&c[1..], 16).is_ok();
+    let light = |c: &str| { let (r, g, b) = crate::gfx::rgb(c); [r, g, b].map(|v| { let v = v as f32 / 255.0; if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } })
+        .iter().zip([0.2126, 0.7152, 0.0722]).map(|(v, k)| v * k).sum::<f32>() };
+    let contrast = |a: &str, b: &str| { let (a, b) = (light(a), light(b)); (a.max(b) + 0.05) / (a.min(b) + 0.05) };
+    for (i, k) in SKINS.iter().enumerate() {
+        assert!(!SKINS[..i].iter().any(|o| o.name == k.name), "doublon {}", k.name);
+        assert!([k.bg.0, k.bg.1, k.text, k.accent, k.line, k.bar.0, k.bar.1, k.title].iter().all(|c| hex(c)), "{}", k.name);
+        // Noms et titres lisibles sur le fond.
+        assert!(contrast(k.text, k.bg.0).min(contrast(k.text, k.bg.1)) >= 3.5, "texte de {}", k.name);
+        let under = if k.head == skins::Head::Bare { k.bg.0 } else { k.bar.0 };
+        assert!(contrast(k.title, under) >= 2.2, "titre de {} : {}", k.name, contrast(k.title, under));
+    }
+    assert!(FAMILIES.iter().all(|f| SKINS.iter().filter(|k| k.family == *f).count() == 10));
+    let _u = ui();
+    dispatch(App::organize);
+    for k in &SKINS {
+        dispatch(|a| a.set_skin(k.name));
+        assert!(get(|a| a.store.settings.skin == k.name && a.store.settings.accent == k.accent));
+    }
+    dispatch(|a| a.set_skin(""));
+    assert!(get(|a| a.store.settings.skin.is_empty() && a.store.settings.blur));
+}
+
+/// Enregistre toutes les vignettes et une vraie zone de quelques skins dans PARCELLES_RENDU.
+#[test]
+fn render_skins() {
+    let Ok(dir) = std::env::var("PARCELLES_RENDU") else { return };
+    let _u = ui();
+    dispatch(App::organize);
+    get(|a| {
+        let s = crate::gfx::Surface::new(5 * 200 + 10, 10 * 122 + 10).unwrap();
+        a.gfx.paint(&s, 1.0, |g| for (i, k) in crate::skins::SKINS.iter().enumerate() {
+            crate::skins::thumbnail(g, k, crate::gfx::rc(10.0 + (i / 10) as f32 * 200.0, 10.0 + (i % 10) as f32 * 122.0, 190.0, 112.0));
+        }).unwrap();
+        s.save(&format!("{dir}/skins.bmp"));
+    });
+    for (n, k) in crate::skins::SKINS.iter().enumerate().filter(|(n, _)| n % 5 == 0 || *n == 35) {
+        dispatch(|a| a.set_skin(k.name));
+        get(|a| {
+            a.paint_zone(1);
+            a.zones[1].surface.as_ref().unwrap().save(&format!("{dir}/zone{n:02}.bmp"));
+        });
+    }
 }

@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const APP_NAME: &str = "Parcelles";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const BUILD_DATE: &str = "31/12/2026 14:37";
+pub const BUILD_DATE: &str = "31/12/2026 14:47";
 pub const ACCENTS: [(&str, &str); 8] = [
     ("#8DBF67", "Mousse"), ("#4FB3A5", "Lagune"), ("#5C9DE0", "Ciel"), ("#A58BE0", "Lavande"),
     ("#DE7FA7", "Rose"), ("#E2725B", "Brique"), ("#E3A94B", "Ocre"), ("#A9B0A6", "Pierre"),
@@ -98,6 +98,8 @@ pub struct Rule {
 #[serde(default)]
 pub struct Settings {
     pub theme: String,
+    /// Nom du skin des zones ; vide = habillage d'origine, qui suit le thème.
+    pub skin: String,
     pub accent: String,
     pub opacity: i32,
     pub blur: bool,
@@ -113,7 +115,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: "dark".into(), accent: ACCENTS[0].0.into(), opacity: 62, blur: true,
+        Settings { theme: "dark".into(), skin: String::new(), accent: ACCENTS[0].0.into(), opacity: 62, blur: true,
                    icon_size: 48, show_labels: true, hide_native: false, dblclick_hide: true,
                    hover_expand: true, snap: true, animations: true, welcomed: false }
     }

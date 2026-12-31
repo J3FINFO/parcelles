@@ -230,7 +230,7 @@ struct AccentPolicy(i32, i32, u32, i32);
 #[repr(C)]
 struct CompositionData(i32, *mut c_void, usize);
 
-pub fn set_blur(h: HWND, on: bool) {
+pub fn set_blur(h: HWND, on: bool, radius: f32) {
     unsafe {
         let user32 = GetModuleHandleW(w!("user32.dll")).unwrap_or_default();
         if let Some(f) = GetProcAddress(user32, PCSTR(c"SetWindowCompositionAttribute".as_ptr() as _)) {
@@ -239,7 +239,7 @@ pub fn set_blur(h: HWND, on: bool) {
             let mut d = CompositionData(19, &mut a as *mut _ as _, size_of::<AccentPolicy>());
             let _ = f(h, &mut d);
         }
-        let corner = DWMWCP_ROUND;
+        let corner = if radius < 1.0 { DWMWCP_DONOTROUND } else if radius < 6.0 { DWMWCP_ROUNDSMALL } else { DWMWCP_ROUND };
         let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
         let none = DWMWA_COLOR_NONE; // pas de liseré système : la zone dessine le sien
         let _ = DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &none as *const _ as _, 4);

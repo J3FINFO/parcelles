@@ -18,7 +18,6 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const HEADER: f32 = 36.0;
 const EDGE: f32 = 7.0;
-const RADIUS: f32 = 8.0;
 const MIN_W: f32 = 180.0;
 const MIN_H: f32 = 120.0;
 const ANIM_MS: f32 = 170.0;
@@ -96,7 +95,7 @@ pub struct ZoneWin {
     anchor: usize,
     press: Press,
     anim: Option<(f32, f32, Instant)>,
-    surface: Option<Surface>,
+    pub surface: Option<Surface>,
 }
 
 struct Grid {
@@ -143,7 +142,7 @@ impl ZoneWin {
         self.entries.iter().zip(&self.sel).filter(|(_, s)| **s).map(|(e, _)| e.clone()).collect()
     }
 
-    fn header(&self, z: &Zone, g: &Gfx) -> Vec<(Key, Rc)> {
+    fn header(&self, z: &Zone, g: &Gfx, font: &'static str) -> Vec<(Key, Rc)> {
         let y = (HEADER - 26.0) / 2.0;
         let mut v = vec![(Key::Menu, rc(self.w - EDGE - 34.0, y, 26.0, 26.0)), (Key::Fold, rc(self.w - EDGE - 62.0, y, 26.0, 26.0))];
         let mut x = EDGE + 12.0;
@@ -152,7 +151,7 @@ impl ZoneWin {
             x = EDGE + 36.0;
         }
         let room = (v[1].1.x - 6.0 - x).max(20.0);
-        let want: Vec<f32> = (0..z.tabs.len()).map(|i| g.measure(&self.title(z, i), Font::Strong, 9999.0).0 + 20.0).collect();
+        let want: Vec<f32> = g.with_family(font, || (0..z.tabs.len()).map(|i| g.measure(&self.title(z, i), Font::Strong, 9999.0).0 + 20.0).collect());
         let k = (room / want.iter().sum::<f32>()).min(1.0);
         for (i, w) in want.into_iter().enumerate() {
             v.push((Key::Tab(i), rc(x - 4.0, 5.0, w * k, HEADER - 10.0)));
@@ -250,7 +249,7 @@ impl App {
         self.zones[i].grid(self.model(i), &self.store.settings)
     }
     fn header_hit(&self, i: usize, p: (f32, f32)) -> Option<Key> {
-        self.zones[i].header(self.model(i), &self.gfx).into_iter().find(|(_, r)| r.has(p)).map(|(k, _)| k)
+        self.zones[i].header(self.model(i), &self.gfx, crate::skins::current(&self.store.settings).font).into_iter().find(|(_, r)| r.has(p)).map(|(k, _)| k)
     }
 
     pub fn place(&mut self, i: usize) {
@@ -343,37 +342,45 @@ impl App {
         }
         let grid = w.grid(z, s);
         w.scroll = w.scroll.clamp(0.0, grid.max_scroll());
-        let (w, t) = (&*w, theme(&s.theme));
+        let (w, k) = (&*w, crate::skins::current(s));
         let Some(surface) = &w.surface else { return };
         let accent = if z.accent.is_empty() { &s.accent } else { &z.accent };
-        let ink = |a: f32| col(t.ink, a / 255.0);
-        let _ = gfx.paint(surface, w.scale, |g| {
+        let ink = |a: f32| col(if k.dark { "#FFFFFF" } else { "#000000" }, a / 255.0);
+        let bar_ink = |a: f32| col(k.title, a / 255.0);
+        let round = k.radius.min(7.0);
+        let _ = gfx.paint(surface, w.scale, |g| g.with_family(k.font, || {
             let all = rc(0.0, 0.0, w.w, w.shown_h);
-            // Jamais totalement transparent : un pixel d'alpha nul laisserait passer les clics.
-            g.fill(all.inset(0.5), RADIUS, col(t.zone, (s.opacity as f32 / 100.0).max(0.012)));
-            g.stroke(all.inset(0.5), RADIUS, ink(38.0), 1.0);
-            let over = w.mouse.and_then(|m| w.header(z, g).into_iter().find(|(_, r)| r.has(m)).map(|k| k.0));
-            for (key, r) in w.header(z, g) {
-                if let Key::Tab(k) = key {
-                    let (current, several) = (k == z.active, z.tabs.len() > 1);
+            crate::skins::frame(g, &k, all, HEADER, s.opacity as f32 / 100.0);
+            let over = w.mouse.and_then(|m| w.header(z, g, k.font).into_iter().find(|(_, r)| r.has(m)).map(|k| k.0));
+            for (key, r) in w.header(z, g, k.font) {
+                if let Key::Tab(n) = key {
+                    let (current, several) = (n == z.active, z.tabs.len() > 1);
+                    if k.head == crate::skins::Head::Stripes {
+                        g.fill(r, 0.0, col(k.bar.0, 1.0));
+                    }
                     if several && (current || over == Some(key)) {
-                        g.fill(r, 6.0, ink(if current { 30.0 } else { 16.0 }));
+                        g.fill(r, round, bar_ink(if current { 30.0 } else { 16.0 }));
                     }
                     let x = r.x + if several { 9.0 } else { 4.0 };
-                    g.text(&w.title(z, k), rc(x, r.y, r.r() - 4.0 - x, r.h), Font::Strong,
-                           col(if current { t.text } else { t.muted }, 1.0), Align::Left);
+                    g.text(&w.title(z, n), rc(x, r.y, r.r() - 4.0 - x, r.h), Font::Strong,
+                           col(k.title, if current { 1.0 } else { 0.72 }), Align::Left);
                     if current {
-                        g.polyline(&[(x + 1.0, r.b() - 1.5), (x + 15.0, r.b() - 1.5)], col(accent, 1.0), 2.0);
+                        g.polyline(&[(x + 1.0, r.b() - 1.5), (x + 15.0, r.b() - 1.5)],
+                                   // Sur un bandeau coloré, l'accent pourrait se confondre avec le fond.
+                                   col(if k.head == crate::skins::Head::Bare { accent } else { k.title }, 1.0), 2.0);
                     }
                     continue;
                 }
                 if key != Key::Back && w.mouse.is_none() && !(key == Key::Fold && z.collapsed) {
                     continue;
                 }
-                if over == Some(key) {
-                    g.fill(r, 6.0, ink(30.0));
+                if k.head == crate::skins::Head::Stripes {
+                    g.fill(r, 0.0, col(k.bar.0, 1.0));
                 }
-                let (x, y, c) = (r.cx(), r.cy(), col(t.text, 1.0));
+                if over == Some(key) {
+                    g.fill(r, round, bar_ink(30.0));
+                }
+                let (x, y, c) = (r.cx(), r.cy(), col(k.title, 1.0));
                 let line = |p: [(f32, f32); 3]| g.polyline(&p.map(|(a, b)| (x + a, y + b)), c, 1.6);
                 match key {
                     Key::Menu => [-5.0, 0.0, 5.0].iter().for_each(|d| g.dot(x + d, y, 1.5, c)),
@@ -391,7 +398,7 @@ impl App {
                               else { "Glissez ici des fichiers, des dossiers ou des raccourcis" };
                     let tw = grid.view.w - 32.0;
                     let h = g.measure(msg, Font::Body, tw).1;
-                    g.paragraph(msg, rc(grid.view.x + 16.0, grid.view.cy() - h / 2.0, tw, h), Font::Body, col(t.muted, 1.0), Align::Center);
+                    g.paragraph(msg, rc(grid.view.x + 16.0, grid.view.cy() - h / 2.0, tw, h), Font::Body, k.muted(), Align::Center);
                 }
                 let hover = w.mouse.filter(|_| matches!(w.press, Press::None)).and_then(|m| w.item_at(&grid, m));
                 let icon = if grid.list { 20.0 } else { s.icon_size as f32 };
@@ -402,9 +409,9 @@ impl App {
                     }
                     let r = cell.inset(2.0);
                     if w.sel[n] {
-                        g.fill(r, 7.0, col(accent, 90.0 / 255.0));
+                        g.fill(r, round, col(accent, 90.0 / 255.0));
                     } else if hover == Some(n) {
-                        g.fill(r, 7.0, ink(26.0));
+                        g.fill(r, round, ink(26.0));
                     }
                     let b = if grid.list { rc(r.x + 6.0, r.cy() - icon / 2.0, icon, icon) }
                             else { rc(r.cx() - icon / 2.0, if s.show_labels { r.y + 6.0 } else { r.cy() - icon / 2.0 }, icon, icon) };
@@ -415,12 +422,12 @@ impl App {
                     if grid.list {
                         let x = b.r() + 10.0;
                         let tr = rc(x, r.y, r.r() - 6.0 - x, r.h);
-                        if t.dark {
+                        if k.dark {
                             g.text(&e.name, rc(tr.x, tr.y + 1.0, tr.w, tr.h), Font::Body, col("#000000", 0.6), Align::Left);
                         }
-                        g.text(&e.name, tr, Font::Body, col(t.text, 1.0), Align::Left);
+                        g.text(&e.name, tr, Font::Body, col(k.text, 1.0), Align::Left);
                     } else if s.show_labels {
-                        g.caption(&e.name, rc(r.x + 3.0, b.b() + 4.0, r.w - 6.0, 0.0), col(t.text, 1.0), t.dark);
+                        g.caption(&e.name, rc(r.x + 3.0, b.b() + 4.0, r.w - 6.0, 0.0), col(k.text, 1.0), k.dark);
                     }
                 }
                 if let (Some(row), false) = (w.drop_row, w.entries.is_empty()) {
@@ -439,7 +446,7 @@ impl App {
                     g.fill(b, 2.5, ink(90.0));
                 }
             });
-        });
+        }));
         unsafe {
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
             let _ = UpdateLayeredWindow(w.hwnd, None, Some(&POINT { x: r.x, y: r.y }), Some(&SIZE { cx: r.w, cy: r.h }),

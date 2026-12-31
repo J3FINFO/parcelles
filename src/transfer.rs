@@ -23,7 +23,8 @@ pub fn is_shortcut(p: &str) -> bool {
 /// Déplace sans jamais écraser : « Nom.lnk » devient « Nom (2).lnk » si le nom est pris.
 fn move_into(from: &str, dir: &str) -> Result<String> {
     let name = Path::new(file_name(from));
-    let (stem, ext) = (name.file_stem().unwrap_or_default().to_string_lossy(), name.extension().unwrap_or_default().to_string_lossy());
+    let (stem, ext) = if Path::new(from).is_dir() { (name.to_string_lossy(), "".into()) }
+                      else { (name.file_stem().unwrap_or_default().to_string_lossy(), name.extension().unwrap_or_default().to_string_lossy()) };
     for n in 1..1000 {
         let to = if n == 1 { format!("{dir}\\{}", file_name(from)) } else { format!("{dir}\\{stem} ({n}){}{ext}", if ext.is_empty() { "" } else { "." }) };
         if Path::new(&to).exists() {
@@ -65,28 +66,45 @@ pub struct Collected {
 }
 
 /// Transfère les éléments du Bureau présents dans une zone : raccourcis vers `reserve`, fichiers vers `files`.
+/// Un dossier n'est déplacé que s'il figure dans `asked`, c'est-à-dire si l'utilisateur l'a lui-même placé là.
 /// `now` : l'utilisateur vient de le demander, ne pas attendre que les fichiers récents se stabilisent.
-pub fn collect(zones: &mut [Zone], desktop_dirs: &[String], reserve: &str, files: Option<&str>, now: bool) -> Collected {
+pub fn collect(zones: &mut [Zone], desktop_dirs: &[String], reserve: &str, files: Option<&str>, now: bool, asked: &HashSet<String>) -> Collected {
     let dirs: HashSet<String> = desktop_dirs.iter().map(|d| norm(d)).collect();
     let mut out = Collected::default();
+    let mut folders = vec![];
     for p in static_tabs(zones).flat_map(|t| t.items.iter_mut()) {
-        if !dirs.contains(&norm(parent(p))) || !Path::new(p.as_str()).is_file() {
+        let is_dir = Path::new(p.as_str()).is_dir();
+        if !dirs.contains(&norm(parent(p))) || !(is_dir && asked.contains(&norm(p)) || Path::new(p.as_str()).is_file()) {
             continue;
         }
-        let Some(dir) = (if is_shortcut(p) { Some(reserve) } else { files }) else { continue };
-        if !is_shortcut(p) && (is_partial(p) || !now && is_recent(p)) {
+        let Some(dir) = (if is_shortcut(p) && !is_dir { Some(reserve) } else { files }) else { continue };
+        if !is_dir && !is_shortcut(p) && (is_partial(p) || !now && is_recent(p)) {
             out.waiting = true;
             continue;
         }
         match std::fs::create_dir_all(dir).and_then(|_| move_into(p, dir)) {
             Ok(to) => {
+                if is_dir {
+                    folders.push((p.clone(), to.clone()));
+                }
                 *p = to;
                 out.moved += 1;
             }
             Err(_) => out.refused.push(crate::organizer::display_name(p)),
         }
     }
+    folders.iter().for_each(|(from, to)| follow(zones, from, to));
     out
+}
+
+/// Un dossier a changé de place : les zones qui l'affichent, ou qui pointent vers son contenu, le suivent.
+fn follow(zones: &mut [Zone], from: &str, to: &str) {
+    for p in zones.iter_mut().flat_map(|z| z.tabs.iter_mut()).flat_map(|t| t.items.iter_mut().chain([&mut t.path])) {
+        let inside = p.get(..from.len()).is_some_and(|s| s.to_lowercase() == from.to_lowercase());
+        if inside && (p.len() == from.len() || p[from.len()..].starts_with('\\')) {
+            *p = format!("{to}{}", &p[from.len()..]);
+        }
+    }
 }
 
 fn placed(zones: &mut [Zone]) -> HashSet<String> {
@@ -96,7 +114,7 @@ fn placed(zones: &mut [Zone]) -> HashSet<String> {
 /// Rend au Bureau les fichiers transférés qui ne sont plus dans aucune zone.
 pub fn release_files(zones: &mut [Zone], moved: &[String], desktop: &str) -> Vec<String> {
     let used = placed(zones);
-    moved.iter().filter(|p| !used.contains(&norm(p)) && Path::new(p.as_str()).is_file())
+    moved.iter().filter(|p| !used.contains(&norm(p)) && Path::new(p.as_str()).exists())
         .filter_map(|p| move_into(p, desktop).ok()).collect()
 }
 

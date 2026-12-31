@@ -6,6 +6,7 @@ use crate::dialogs::{ask, confirm};
 use crate::gfx::*;
 use crate::menu::Menu;
 use crate::organizer::{rule_categories, static_tabs, CATEGORIES, PATTERN};
+use crate::skins::{self, Skin, FAMILIES, SKINS};
 use crate::win;
 use std::collections::HashMap;
 use windows::core::{w, PCWSTR};
@@ -16,7 +17,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const PAGES: [&str; 6] = ["Zones", "Apparence", "Comportement", "Règles de rangement", "Dispositions", "À propos"];
+const PAGES: [&str; 7] = ["Zones", "Apparence", "Skins", "Comportement", "Règles de rangement", "Dispositions", "À propos"];
 const NAV_W: f32 = 196.0;
 
 type Act = Box<dyn FnOnce(&mut App)>;
@@ -43,6 +44,9 @@ struct Row {
 enum Block {
     Note(&'static str),
     Card(Vec<Row>),
+    Heading(&'static str),
+    /// Vignettes cliquables, et nom du skin en service.
+    Gallery(Vec<&'static Skin>, String),
 }
 
 fn row(title: &str, hint: &str, widgets: Vec<Widget>) -> Row {
@@ -227,6 +231,32 @@ impl Ui<'_> {
         }
     }
 
+    /// Dessine les vignettes en grille et renvoie le bas atteint.
+    fn gallery(&mut self, x: f32, y: f32, w: f32, list: Vec<&'static Skin>, current: &str) -> f32 {
+        const H: f32 = 112.0;
+        let cols = (w / 190.0).floor().max(1.0);
+        let cw = (w - 12.0 * (cols - 1.0)) / cols;
+        let mut bottom = y;
+        for (i, k) in list.into_iter().enumerate() {
+            let (c, l) = (i % cols as usize, i / cols as usize);
+            let r = rc(x + c as f32 * (cw + 12.0), y + l as f32 * (H + 12.0), cw, H);
+            bottom = r.b();
+            let h = self.hit(r);
+            // Hors de la vue : inutile de dessiner.
+            if r.b() > self.clip.y && r.y < self.clip.b() {
+                skins::thumbnail(self.g, k, r);
+                let on = k.name == current;
+                if on || h.hover || h.focus {
+                    self.g.stroke(r.inset(-2.0), 10.0, col(if on || h.focus { self.accent } else { self.t.muted }, 1.0), if on { 3.0 } else { 2.0 });
+                }
+            }
+            if h.clicked {
+                self.acts.push(Box::new(move |a| a.set_skin(k.name)));
+            }
+        }
+        bottom
+    }
+
     /// Dessine une carte et renvoie le bas atteint.
     fn card(&mut self, x: f32, y: f32, w: f32, rows: Vec<Row>) -> f32 {
         let inner = w - 32.0;
@@ -308,7 +338,7 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
             }
             vec![
                 Block::Card(vec![
-                    row("Ranger mon Bureau", "Crée une zone par type d'élément, avec des onglets par usage, et y transfère les raccourcis ainsi que les fichiers, déplacés dans « Documents\\Parcelles ». Les dossiers restent sur le Bureau. La disposition actuelle est conservée dans « Dispositions ».",
+                    row("Ranger mon Bureau", "Crée une zone par type d'élément, avec des onglets par usage, et y transfère les raccourcis ainsi que les fichiers, déplacés dans « Documents\\Parcelles ». Les dossiers restent sur le Bureau, sauf si vous les glissez vous-même dans une zone. La disposition actuelle est conservée dans « Dispositions ».",
                         vec![primary("Ranger", App::organize)]),
                     row("Tracer une zone", "Dessinez-la directement sur l'écran.", vec![button("Tracer", App::draw_zone)]),
                     row("Afficher un dossier", "La zone montre en direct le contenu d'un dossier.", vec![button("Choisir…", |a| a.defer(|| app::new_portal(None)))]),
@@ -321,6 +351,8 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
                 row("Thème", "", vec![Combo(if set.theme == "light" { "Clair" } else { "Sombre" }.into(), 0.0, true, Box::new(move |a| {
                     choose(a, vec![("dark".into(), "Sombre".into()), ("light".into(), "Clair".into())], set.theme, |a, v| {
                         a.store.settings.theme = v;
+                        // Un skin a ses propres couleurs : choisir un thème revient à l'habillage d'origine.
+                        a.store.settings.skin.clear();
                         a.restyle();
                     })
                 }))]),
@@ -337,6 +369,18 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
             ]),
         ],
         2 => {
+            let mut v = vec![
+                Block::Note("Cliquez sur un skin pour l'appliquer aussitôt à toutes les zones. L'opacité et la couleur restent réglables dans « Apparence »."),
+                Block::Card(vec![row("Habillage d'origine", "Sobre, il suit le thème sombre ou clair.", vec![
+                    Button(if set.skin.is_empty() { "Actif" } else { "Rétablir" }.into(), false, !set.skin.is_empty(), Box::new(|a| a.set_skin("")))])]),
+            ];
+            for f in FAMILIES {
+                v.push(Block::Heading(f));
+                v.push(Block::Gallery(SKINS.iter().filter(|k| k.family == f).collect(), set.skin.clone()));
+            }
+            v
+        }
+        3 => {
             let auto = win::autostart_enabled();
             let keys = HOTKEYS.iter().zip(a.refused).map(|((k, title), refused)| {
                 row(title, if refused { "Raccourci déjà utilisé par un autre logiciel." } else { "" }, vec![Text(k.to_string())])
@@ -353,7 +397,7 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
                 Block::Card(keys),
             ]
         }
-        3 => {
+        4 => {
             let tabs: Vec<(String, String)> = static_tabs(&mut a.store.zones).map(|t| (t.id.clone(), t.title.clone())).collect();
             let name = |id: &str| tabs.iter().find(|t| t.0 == id).map(|t| t.1.clone());
             let mut rules: Vec<Row> = a.store.rules.iter().enumerate().map(|(i, r)| {
@@ -399,7 +443,7 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
                 ]),
             ]
         }
-        4 => {
+        5 => {
             let mut list: Vec<Row> = a.store.snapshots.iter().enumerate().map(|(i, s)| {
                 let name = s.name.clone();
                 row(&s.name, &format!("{} – {}{}", s.date, plural(s.zones.len(), "zone"), if s.auto { " – automatique" } else { "" }), vec![
@@ -426,7 +470,7 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
         }
         _ => vec![Block::Card(vec![
             row(&format!("{APP_NAME} {VERSION}"), &format!("Version du {BUILD_DATE}"), vec![Logo]),
-            row("Raccourcis et fichiers", "Un raccourci placé dans une zone quitte le Bureau et y revient quand la zone est supprimée. Les fichiers et dossiers restent à leur place, sauf dépôt dans une zone « dossier ».", vec![]),
+            row("Raccourcis et fichiers", "Ce que vous placez dans une zone quitte le Bureau et y revient quand la zone est supprimée. Fichiers et dossiers sont gardés dans « Documents\\Parcelles ». Une règle ne déplace jamais un dossier.", vec![]),
             row("Quitter Parcelles", "Les icônes de Windows sont rétablies.", vec![button("Quitter", |_| app::quit())]),
         ])],
     }
@@ -521,6 +565,11 @@ impl App {
                             y + g.measure(n, Font::Body, cw).1
                         }
                         Block::Card(rows) => ui.card(x, y, cw, rows),
+                        Block::Heading(n) => {
+                            g.text(n, rc(x, y + 6.0, cw, 20.0), Font::Strong, col(t.text, 1.0), Align::Left);
+                            y + 24.0
+                        }
+                        Block::Gallery(skins, current) => ui.gallery(x, y, cw, skins, &current),
                     };
                 }
                 let total = y - top + 24.0;
