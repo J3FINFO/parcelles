@@ -5,7 +5,7 @@ use crate::config::{Rule, Settings, ACCENTS, APP_NAME, BUILD_DATE, VERSION};
 use crate::dialogs::{ask, confirm};
 use crate::gfx::*;
 use crate::menu::Menu;
-use crate::organizer::{static_tabs, CATEGORIES, PATTERN};
+use crate::organizer::{rule_categories, static_tabs, CATEGORIES, PATTERN};
 use crate::win;
 use std::collections::HashMap;
 use windows::core::{w, PCWSTR};
@@ -308,11 +308,11 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
             }
             vec![
                 Block::Card(vec![
-                    row("Ranger mon Bureau", "Crée une zone par type d'élément. Aucun fichier n'est déplacé, et la disposition actuelle est conservée dans « Dispositions ».",
+                    row("Ranger mon Bureau", "Crée une zone par type d'élément, avec des onglets par usage, et y transfère les raccourcis. Les dossiers restent sur le Bureau. La disposition actuelle est conservée dans « Dispositions ».",
                         vec![primary("Ranger", |a| {
                             a.organize();
                             if !a.store.settings.hide_native {
-                                a.defer(|| if confirm("Icônes de Windows", "Vos zones sont prêtes.\n\nMasquer les icônes d'origine du Bureau pour éviter les doublons ? Elles reviennent dès que vous quittez Parcelles.", "Masquer") {
+                                a.defer(|| if confirm("Icônes de Windows", "Vos zones sont prêtes et vos dossiers restent sur le Bureau. Les documents et images y restent visibles aussi.\n\nMasquer toutes les icônes d'origine ? Vos dossiers seraient alors affichés dans une zone. Elles reviennent dès que vous quittez Parcelles.", "Masquer") {
                                     dispatch(|a| a.set_hide_native(true));
                                 });
                             }
@@ -377,7 +377,7 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
             let (cat, pattern, is_pattern) = (s.rule_cat.clone(), s.rule_pattern.clone(), s.rule_cat == PATTERN);
             let new = Rule { category: cat.clone(), pattern: if is_pattern { pattern.clone() } else { String::new() }, tab_id: target.clone() };
             let mut fields = vec![Combo(if is_pattern { "Motif personnalisé".into() } else { cat.clone() }, if is_pattern { 170.0 } else { 260.0 }, true, Box::new(move |a| {
-                let v = CATEGORIES.iter().filter(|c| c.0 != "Autres").map(|c| (c.0.to_string(), c.0.to_string())).chain([(PATTERN.into(), "Motif personnalisé".into())]).collect();
+                let v = rule_categories().into_iter().map(|c| (c.to_string(), c.to_string())).chain([(PATTERN.into(), "Motif personnalisé".into())]).collect();
                 choose(a, v, cat, |a, v| if let Some(s) = &mut a.settings { s.rule_cat = v });
             }))];
             if is_pattern {
@@ -433,7 +433,7 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
         }
         _ => vec![Block::Card(vec![
             row(&format!("{APP_NAME} {VERSION}"), &format!("Version du {BUILD_DATE}"), vec![Logo]),
-            row("Vos fichiers restent à leur place", "Une zone classique ne fait que référencer les éléments. Seul un dépôt dans une zone « dossier » les déplace ou les copie réellement.", vec![]),
+            row("Raccourcis et fichiers", "Un raccourci placé dans une zone quitte le Bureau et y revient quand la zone est supprimée. Les fichiers et dossiers restent à leur place, sauf dépôt dans une zone « dossier ».", vec![]),
             row("Quitter Parcelles", "Les icônes de Windows sont rétablies.", vec![button("Quitter", |_| app::quit())]),
         ])],
     }

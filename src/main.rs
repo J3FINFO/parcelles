@@ -2,6 +2,15 @@
 //!
 //! CHANGELOG
 //! ---------
+//! 1.1.1 (31/12/2026 14:28)
+//!   - Rangement automatique par usage : programmes et documents répartis en onglets
+//!     (Jeux, Dev et IA, Internet, PDF, Tableurs…), triés par nom ; petites catégories regroupées.
+//!   - Les raccourcis sont classés d'après leur nom puis leur cible ; sous-catégories
+//!     disponibles dans les règles de rangement.
+//!   - Les dossiers restent sur le Bureau ; une zone ne leur est créée que si les icônes
+//!     de Windows sont masquées.
+//!   - Les raccourcis placés dans une zone quittent réellement le Bureau et y reviennent
+//!     à la suppression de la zone.
 //! 1.0.0 (31/12/2026 13:44)
 //!   - Réécriture complète en Rust (Win32 et Direct2D), mêmes fonctions et même
 //!     configuration que la version Python d'origine, conservée dans l'historique Git.
@@ -24,6 +33,7 @@ mod menu;
 mod organizer;
 mod overlay;
 mod settings;
+mod transfer;
 #[cfg(test)]
 mod tests;
 mod win;

@@ -8,6 +8,7 @@ use crate::menu::Menu;
 use crate::organizer::{self, is_virtual, norm, parent, static_tabs};
 use crate::overlay::Overlay;
 use crate::settings::SettingsWin;
+use crate::transfer;
 use crate::win::{self, FileOp, Screen, Watch};
 use crate::zone::{self, entry, Entry, ZoneWin};
 use std::cell::RefCell;
@@ -56,6 +57,8 @@ pub struct App {
     watches: Vec<Watch>,
     listings: Listings,
     tip: HWND,
+    /// Une action de l'utilisateur vient de ranger des éléments : signaler les refus.
+    report: bool,
     /// Bureau de remplacement (essais) : le vrai n'est alors ni lu ni modifié.
     fake_desktop: Option<String>,
 }
@@ -101,7 +104,7 @@ pub fn start(store: Store, fake_desktop: Option<String>) -> Result<()> {
         let app = App {
             hwnd, store, gfx: Gfx::new()?, icons: Icons::new(hwnd, MSG_ICONS), zones: vec![], settings: None, settings_dirty: false,
             overlays: vec![], screens: win::screens(), hidden: false, peeking: false, modal: 0, refused, drag: None,
-            queue: VecDeque::new(), clicks: Default::default(), watches: vec![], listings: Default::default(), tip, fake_desktop,
+            queue: VecDeque::new(), clicks: Default::default(), watches: vec![], listings: Default::default(), tip, report: false, fake_desktop,
         };
         APP.set(Some(app));
         SetTimer(Some(hwnd), T_TICK, 300, None);
@@ -216,15 +219,32 @@ impl App {
         Ok(v)
     }
 
+    /// Bureau et raccourcis déjà rangés dans les zones.
+    fn all_items(&self) -> std::io::Result<Vec<String>> {
+        let mut v = self.desktop_items()?;
+        v.extend(organizer::list_folder(&self.store.reserve()).unwrap_or_default());
+        Ok(v)
+    }
+
     pub fn sync(&mut self) {
         let Ok(items) = self.desktop_items() else {
             self.timer(T_SYNC, 2000); // Bureau momentanément illisible : ne rien retirer
             return;
         };
         let dirs = self.desktop_dirs();
-        let Store { zones, rules, settings, .. } = &mut self.store;
-        if organizer::reconcile(zones, rules, &items, &dirs, settings.hide_native) {
+        let reserve = self.store.reserve();
+        let Store { zones, rules, free, settings, .. } = &mut self.store;
+        let mut changed = organizer::reconcile(zones, rules, free, &items, &dirs, settings.hide_native);
+        let (moved, refused) = transfer::collect(zones, &dirs, &reserve);
+        // Le premier dossier est le Bureau personnel, toujours accessible en écriture.
+        let back = dirs.first().map_or(vec![], |d| transfer::release(zones, d, &reserve));
+        changed |= moved > 0 || !back.is_empty();
+        free.extend(back);
+        if changed {
             self.commit();
+        }
+        if std::mem::take(&mut self.report) && !refused.is_empty() {
+            self.defer(move || warn(&format!("Windows protège ces raccourcis, qui restent aussi sur le Bureau : {}.", refused.join(", "))));
         }
         self.rebuild();
     }
@@ -244,6 +264,7 @@ impl App {
 
     pub fn watch_folders(&mut self) {
         let mut want: HashSet<String> = self.desktop_dirs().into_iter().collect();
+        want.extend(Some(self.store.reserve()).filter(|d| Path::new(d).is_dir()));
         for w in &self.zones {
             if let Some(z) = self.store.zone(&w.id).filter(|z| z.tab().is_portal()) {
                 want.insert(w.folder(z).to_string());
@@ -331,9 +352,29 @@ impl App {
     }
 
     pub fn set_hide_native(&mut self, on: bool) {
+        if on {
+            self.shelter_folders();
+        }
         self.store.settings.hide_native = on;
         self.commit();
         self.sync();
+    }
+
+    /// Icônes de Windows masquées, les dossiers du Bureau seraient invisibles : il leur faut une zone.
+    fn shelter_folders(&mut self) {
+        let Ok(items) = self.desktop_items() else { return };
+        let ids: Vec<String> = static_tabs(&mut self.store.zones).map(|t| t.id.clone()).collect();
+        let placed: HashSet<String> = static_tabs(&mut self.store.zones).flat_map(|t| t.items.iter()).map(|p| norm(p)).collect();
+        if self.store.rules.iter().any(|r| r.category == organizer::FOLDERS && ids.contains(&r.tab_id))
+            || !items.iter().any(|p| !placed.contains(&norm(p)) && organizer::classify(p).0 == organizer::FOLDERS) {
+            return;
+        }
+        let Some(s) = self.screens.iter().find(|s| s.primary) else { return };
+        let tab = Tab { sort: "name".into(), ..Tab::named(organizer::FOLDERS) };
+        self.store.rules.push(Rule { category: organizer::FOLDERS.into(), pattern: String::new(), tab_id: tab.id.clone() });
+        let x = s.full.x + (((s.work.x + s.work.w - s.full.x) as f32 / s.scale) as i32 - 440).max(20);
+        let y = s.full.y + ((s.work.y - s.full.y) as f32 / s.scale) as i32 + 20;
+        self.store.zones.push(Zone { x, y, w: 420, h: 480, tabs: vec![tab], ..Default::default() });
     }
 
     pub fn toggle_hidden(&mut self) {
@@ -396,7 +437,7 @@ impl App {
     }
 
     pub fn organize(&mut self) {
-        let (Ok(items), Some(s)) = (self.desktop_items(), self.screens.iter().find(|s| s.primary).copied()) else { return };
+        let (Ok(items), Some(s)) = (self.all_items(), self.screens.iter().find(|s| s.primary).copied()) else { return };
         self.store.take_snapshot("Avant rangement automatique", true);
         let k = |v: i32| (v as f32 / s.scale) as i32;
         let area = (s.full.x + k(s.work.x - s.full.x), s.full.y + k(s.work.y - s.full.y), k(s.work.w), k(s.work.h));
@@ -407,21 +448,29 @@ impl App {
         }
         zones.extend(self.store.zones.drain(..).filter(|z| !z.tabs.is_empty()));
         (self.store.zones, self.store.rules) = (zones, rules);
+        self.store.free.clear();
+        // Les dossiers restent sur le Bureau : ses icônes doivent être visibles.
+        self.store.settings.hide_native = false;
+        self.report = true;
         self.commit();
-        self.rebuild();
+        self.sync();
     }
 
     pub fn apply_rules(&mut self) {
-        let Ok(items) = self.desktop_items() else { return };
+        let Ok(items) = self.all_items() else { return };
         self.store.take_snapshot("Avant application des règles", true);
         organizer::apply_rules(&mut self.store.zones, &self.store.rules, &items);
+        self.store.free.clear();
+        self.report = true;
         self.commit();
-        self.rebuild();
+        self.sync();
     }
 
     pub fn restore(&mut self, index: usize) {
         let Some(s) = self.store.snapshots.get(index).cloned() else { return };
         self.store.restore_snapshot(s);
+        let places: Vec<String> = [self.store.reserve()].into_iter().chain(self.desktop_dirs()).collect();
+        transfer::relink(&mut self.store.zones, &places);
         self.commit();
         self.zones.clear();
         self.rebuild();
@@ -438,9 +487,9 @@ impl App {
         let row = row - t.items[..row].iter().filter(|p| keys.contains(&norm(p))).count();
         static_tabs(&mut self.store.zones).for_each(|t| t.items.retain(|p| !keys.contains(&norm(p))));
         self.find_tab(tab).unwrap().items.splice(row..row, paths);
+        self.report = true;
         self.commit();
-        self.rebuild();
-        self.sync_soon();
+        self.sync();
     }
 
     pub fn drop_paths(&mut self, i: usize, paths: Vec<String>, row: Option<usize>, copy: bool) {
@@ -522,7 +571,7 @@ pub fn confirm_remove(tab: String) {
     let Some(Some((t, native))) = with(|a| { let n = a.store.settings.hide_native; a.find_tab(&tab).map(|t| (t.clone(), n)) }) else { return };
     let mut text = format!("Supprimer « {} » ?\n\nAucun fichier n'est effacé.", t.title);
     if !t.is_portal() && !t.items.is_empty() {
-        text += if native { " Les éléments du Bureau rejoindront une autre zone." } else { " Ils restent sur le Bureau." };
+        text += if native { " Ses éléments rejoindront une autre zone." } else { " Ses raccourcis reviennent sur le Bureau." };
     }
     if confirm("Supprimer", &text, "Supprimer") {
         dispatch(|a| a.remove_tab(&tab));
@@ -674,12 +723,13 @@ pub fn item_menu(id: &str, pos: (i32, i32)) {
         }
         if !real.is_empty() && real.iter().all(|p| !dirs.contains(&norm(parent(p)))) {
             let (real, tid) = (real.clone(), tab.id.clone());
-            m.item("Retirer de la zone", move || dispatch(|a| {
+            let stored = with(|a| norm(&a.store.reserve())).is_some_and(|r| real.iter().any(|p| norm(parent(p)) == r));
+            m.item(if stored { "Remettre sur le Bureau" } else { "Retirer de la zone" }, move || dispatch(|a| {
                 if let Some(t) = a.find_tab(&tid) {
                     t.items.retain(|p| !real.contains(p));
                 }
                 a.commit();
-                a.rebuild();
+                a.sync();
             }));
         }
     }

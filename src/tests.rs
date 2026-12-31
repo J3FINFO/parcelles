@@ -55,8 +55,10 @@ fn one(tabs: Vec<Tab>) -> Zone {
 fn auto_layout_places_every_item_once() {
     let t = Temp::new(&["a.pdf", "b.lnk", "c.png", "dossier", "x.zzz", "z.zip", "m.mp3"]);
     let (mut zones, rules) = o::auto_layout(&t.list(), (0, 0, 1920, 1080), 48);
-    assert_eq!(all(&mut zones), sorted(t.list()));
-    assert_eq!((rules.len(), o::static_tabs(&mut zones).filter(|t| t.catch_all).count()), (6, 1));
+    let mut want = sorted(t.list());
+    want.retain(|p| !p.ends_with("dossier")); // les dossiers restent sur le Bureau
+    assert_eq!(all(&mut zones), want);
+    assert_eq!((rules.len(), o::static_tabs(&mut zones).filter(|t| t.catch_all).count()), (5, 1));
     for (i, a) in zones.iter().enumerate() {
         assert!(a.x >= 0 && a.x + a.w <= 1920 && a.y + a.h <= 1080);
         for b in &zones[i + 1..] {
@@ -66,22 +68,86 @@ fn auto_layout_places_every_item_once() {
 }
 
 #[test]
+fn shortcuts_are_classified_by_name_then_target() {
+    let t = Temp::new(&["Discord.lnk", "Quake.lnk", "Budget.xlsx - Raccourci.lnk", "Projets.lnk", "Truc.lnk", "a.url", "b.url", "tcpview64.exe", "n.csv"]);
+    let utf16: Vec<u8> = "C:\\Jeux\\Quake\\q.exe".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    std::fs::write(t.path("Quake.lnk"), utf16).unwrap();
+    let mut folder = vec![0u8; 76];
+    (folder[0], folder[24]) = (0x4c, 0x10);
+    std::fs::write(t.path("Projets.lnk"), folder).unwrap();
+    std::fs::write(t.path("a.url"), "URL=https://github.com/x").unwrap();
+    std::fs::write(t.path("b.url"), "URL=steam://rungameid/1").unwrap();
+    let programs = o::CATEGORIES[1].0;
+    for (n, want) in [("Discord.lnk", (programs, Some("Internet"))), ("Quake.lnk", (programs, Some("Jeux"))),
+                      ("Budget.xlsx - Raccourci.lnk", ("Documents", Some("Tableurs"))), ("Projets.lnk", ("Dossiers", None)),
+                      ("Truc.lnk", (programs, None)), ("a.url", (programs, Some("Sites web"))), ("b.url", (programs, Some("Jeux"))),
+                      ("tcpview64.exe", (programs, Some("Internet"))), ("n.csv", ("Documents", Some("Tableurs")))] {
+        assert_eq!(o::classify(&t.path(n)), want, "{n}");
+    }
+}
+
+#[test]
+fn folders_stay_on_desktop_unless_icons_are_hidden() {
+    let u = ui();
+    let inside = |a: &mut App| o::static_tabs(&mut a.store.zones).find(|t| t.items.iter().any(|p| p.ends_with("dossier"))).map(|t| t.title.clone());
+    dispatch(|a| a.store.settings.hide_native = true);
+    dispatch(App::organize);
+    assert!(get(|a| !a.store.settings.hide_native && inside(a).is_none()));
+    assert!(std::path::Path::new(&u.t.path("dossier")).is_dir());
+    // Icônes masquées : le dossier reste accessible, dans sa propre zone, créée une seule fois.
+    let before = get(|a| a.store.zones.len());
+    for on in [true, false, true] {
+        dispatch(|a| a.set_hide_native(on));
+    }
+    assert_eq!(get(|a| (inside(a), a.store.zones.len())), (Some(o::FOLDERS.to_string()), before + 1));
+}
+
+#[test]
+fn large_categories_are_split_into_tabs() {
+    let mut names: Vec<String> = (0..10).flat_map(|i| [format!("{i}.pdf"), format!("{i}.xlsx")]).collect();
+    names.extend(["seul.docx".into(), "photo.png".into(), "x.zip".into()]);
+    let t = Temp::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let (mut zones, rules) = o::auto_layout(&t.list(), (0, 0, 1920, 1080), 48);
+    let titles: Vec<Vec<&str>> = zones.iter().map(|z| z.tabs.iter().map(|t| t.title.as_str()).collect()).collect();
+    assert_eq!(titles, [vec!["PDF", "Tableurs", "Autres documents"], vec!["Images", "Archives", "Autres"]]);
+    assert_eq!(all(&mut zones), sorted(t.list()));
+    // Les règles créées confirment le rangement, et une nouveauté rejoint le bon onglet.
+    let before = zones.clone();
+    o::apply_rules(&mut zones, &rules, &t.list());
+    assert_eq!(zones, before);
+    std::fs::write(t.path("neuf.ods"), "x").unwrap();
+    o::reconcile(&mut zones, &rules, &mut vec![], &t.list(), &[t.desk()], false);
+    assert!(zones[0].tabs[1].items.contains(&t.path("neuf.ods")));
+}
+
+/// Affiche le rangement proposé pour les dossiers de PARCELLES_APERCU (séparés par « ; »), sans rien déplacer.
+#[test]
+fn preview_layout() {
+    let Ok(dirs) = std::env::var("PARCELLES_APERCU") else { return };
+    let items: Vec<String> = dirs.split(';').flat_map(|d| o::list_folder(d).unwrap()).collect();
+    for z in o::auto_layout(&items, (0, 0, 2560, 1400), 48).0 {
+        println!("## {} {} {} {}", z.x, z.y, z.w, z.h);
+        z.tabs.iter().for_each(|t| println!("  {} ({}) : {}", t.title, t.items.len(), names(&t.items).join(" | ")));
+    }
+}
+
+#[test]
 fn reconcile_prunes_routes_and_adopts() {
     let t = Temp::new(&["a.pdf", "b.qqq"]);
     let docs = Tab { items: vec![t.path("disparu.txt")], ..Tab::named("Docs") };
     let rules = [Rule { category: "Documents".into(), pattern: "".into(), tab_id: docs.id.clone() }];
     let (mut zones, dirs) = (vec![one(vec![docs])], [t.desk()]);
-    assert!(o::reconcile(&mut zones, &rules, &t.list(), &dirs, false));
+    assert!(o::reconcile(&mut zones, &rules, &mut vec![], &t.list(), &dirs, false));
     assert_eq!(all(&mut zones), [t.path("a.pdf")]);
-    assert!(o::reconcile(&mut zones, &rules, &t.list(), &dirs, true));
+    assert!(o::reconcile(&mut zones, &rules, &mut vec![], &t.list(), &dirs, true));
     assert!(all(&mut zones) == sorted(t.list()) && zones[1].tab().catch_all);
-    assert!(!o::reconcile(&mut zones, &rules, &t.list(), &dirs, true));
+    assert!(!o::reconcile(&mut zones, &rules, &mut vec![], &t.list(), &dirs, true));
 }
 
 #[test]
 fn unplugged_drive_keeps_items() {
     let mut z = vec![one(vec![Tab { items: vec!["Q:\\absent\\film.mkv".into()], ..Default::default() }])];
-    assert!(!o::reconcile(&mut z, &[], &[], &["C:\\bureau".into()], true));
+    assert!(!o::reconcile(&mut z, &[], &mut vec![], &[], &["C:\\bureau".into()], true));
 }
 
 #[test]
@@ -198,7 +264,7 @@ fn send(h: HWND, msg: u32, x: i32, y: i32) {
 fn organize_then_new_file_is_routed() {
     let u = ui();
     dispatch(App::organize);
-    assert_eq!(get(|a| all(&mut a.store.zones).len()), 5);
+    assert_eq!(get(|a| all(&mut a.store.zones).len()), 4);
     std::fs::write(u.t.path("nouveau.docx"), "x").unwrap();
     assert!(wait(|a| o::static_tabs(&mut a.store.zones).any(|t| t.title == "Documents" && t.items.iter().any(|p| p.ends_with("nouveau.docx")))));
 }
@@ -249,7 +315,7 @@ fn portal_navigation_and_real_move() {
 
 #[test]
 fn merge_detach_remove_restore() {
-    let _u = ui();
+    let u = ui();
     dispatch(App::organize);
     let (n, before) = get(|a| (a.zones.len(), all(&mut a.store.zones)));
     let (x, y) = get(|a| (a.store.zones[0].id.clone(), a.store.zones[1].id.clone()));
@@ -261,7 +327,7 @@ fn merge_detach_remove_restore() {
     let tabs: Vec<String> = get(|a| a.store.zones.iter().map(|z| z.tab().id.clone()).collect());
     tabs.iter().for_each(|t| dispatch(|a| a.remove_tab(t)));
     // Rien ne disparaît quand les icônes de Windows sont masquées.
-    assert_eq!(get(|a| all(&mut a.store.zones)), before);
+    assert_eq!(get(|a| all(&mut a.store.zones)), sorted(u.t.list()));
     dispatch(|a| a.restore(0));
     assert!(get(|a| a.zones.len() == a.store.zones.len()));
 }
@@ -336,7 +402,13 @@ fn settings_pages_and_clicks() {
 fn icons_load_and_zones_stay_just_above_desktop() {
     let _u = ui();
     dispatch(App::organize);
-    assert!(wait(|a| a.icons.cache.len() >= 5));
+    // Images et divers partagent une zone : l'onglet inactif ne charge ses icônes qu'une fois ouvert.
+    assert!(wait(|a| a.icons.cache.len() >= 3));
+    dispatch(|a| {
+        let i = (0..a.zones.len()).find(|i| a.model(*i).tabs.len() > 1).unwrap();
+        a.set_tab(i, 1);
+    });
+    assert!(wait(|a| a.icons.cache.len() >= 4));
     assert!(get(|a| a.icons.cache.values().all(Option::is_some)));
     let ours = get(|a| a.handles());
     assert!(wait(|_| win::above_desktop().take(ours.len()).all(|h| ours.contains(&h))));
@@ -417,4 +489,77 @@ fn render_settings() {
             }
         });
     }
+}
+
+fn names(v: &[String]) -> Vec<String> {
+    v.iter().map(|p| o::file_name(p).to_string()).collect()
+}
+
+#[test]
+fn shortcuts_leave_desktop_and_come_back() {
+    let u = ui();
+    ["x.lnk", "y.url"].iter().for_each(|n| std::fs::write(u.t.path(n), n).unwrap());
+    let reserve = get(|a| a.store.reserve());
+    let (t, other) = (Tab::named("Jeux"), Tab::named("Autre"));
+    let (id, oid) = (t.id.clone(), other.id.clone());
+    dispatch(|a| {
+        a.add_zone(one(vec![t]));
+        a.add_zone(one(vec![other]));
+        a.assign(&[u.t.path("x.lnk"), u.t.path("a.pdf"), u.t.path("y.url")], &id, None);
+    });
+    // Transférés, dans l'ordre choisi ; le document reste à sa place.
+    assert_eq!(names(&u.t.list()), ["a.pdf", "b.txt", "c.png", "d.zzz", "dossier"]);
+    assert_eq!(names(&get(|a| a.find_tab(&id).unwrap().items.clone())), ["x.lnk", "a.pdf", "y.url"]);
+    // Passer d'une zone à l'autre ne les ramène pas sur le Bureau.
+    dispatch(|a| a.assign(&[format!("{reserve}\\y.url")], &oid, None));
+    assert_eq!(o::list_folder(&reserve).unwrap().len(), 2);
+    // Un homonyme arrivé entre-temps n'est pas écrasé, et une règle ne reprend pas ce qui revient.
+    std::fs::write(u.t.path("x.lnk"), "homonyme").unwrap();
+    dispatch(|a| a.remove_tab(&id));
+    assert_eq!(std::fs::read_to_string(u.t.path("x.lnk")).unwrap(), "homonyme");
+    assert_eq!(std::fs::read_to_string(u.t.path("x (2).lnk")).unwrap(), "x.lnk");
+    dispatch(|a| {
+        a.store.rules.push(Rule { category: o::CATEGORIES[1].0.into(), pattern: "".into(), tab_id: oid.clone() });
+        a.sync();
+    });
+    assert!(names(&u.t.list()).contains(&"x (2).lnk".into()) && names(&get(|a| a.find_tab(&oid).unwrap().items.clone())).contains(&"x.lnk".into()));
+}
+
+#[test]
+fn shortcut_dragged_out_stays_on_desktop() {
+    let u = ui();
+    std::fs::write(u.t.path("x.lnk"), "x").unwrap();
+    dispatch(App::organize);
+    assert!(!names(&u.t.list()).contains(&"x.lnk".into()));
+    let stored = get(|a| format!("{}\\x.lnk", a.store.reserve()));
+    std::fs::rename(&stored, u.t.path("x.lnk")).unwrap(); // ce que fait l'Explorateur au dépôt
+    dispatch(App::sync);
+    dispatch(App::sync);
+    assert!(names(&u.t.list()).contains(&"x.lnk".into()));
+    dispatch(App::apply_rules);
+    assert!(std::path::Path::new(&stored).exists());
+}
+
+#[test]
+fn shortcuts_survive_lost_config_and_snapshots() {
+    let u = ui();
+    std::fs::write(u.t.path("x.lnk"), "x").unwrap();
+    dispatch(App::organize);
+    dispatch(|a| a.store.take_snapshot("rangé", false));
+    // Configuration perdue : tout revient.
+    dispatch(|a| {
+        a.store.zones.clear();
+        a.store.rules.clear();
+        a.sync();
+    });
+    assert!(names(&u.t.list()).contains(&"x.lnk".into()));
+    // Disposition restaurée : le raccourci retrouve sa zone et quitte de nouveau le Bureau.
+    dispatch(|a| a.restore(0));
+    assert!(!names(&u.t.list()).contains(&"x.lnk".into()));
+    assert!(get(|a| all(&mut a.store.zones)).iter().any(|p| p.ends_with("x.lnk")));
+    // Icônes de Windows masquées : la zone supprimée cède ses raccourcis à la zone de secours.
+    dispatch(|a| a.set_hide_native(true));
+    let tabs: Vec<String> = get(|a| a.store.zones.iter().map(|z| z.tab().id.clone()).collect());
+    tabs.iter().for_each(|t| dispatch(|a| a.remove_tab(t)));
+    assert!(wait(|a| all(&mut a.store.zones).iter().any(|p| p.ends_with("x.lnk"))));
 }
