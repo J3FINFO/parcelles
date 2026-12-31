@@ -8,7 +8,7 @@
 //! zone supprimée, configuration perdue ou arrêt en plein transfert, rien ne reste caché.
 use crate::config::Zone;
 use crate::organizer::{extension, file_name, list_folder, norm, parent, static_tabs};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Error, ErrorKind, Result};
 use std::path::Path;
 use std::time::Duration;
@@ -46,6 +46,17 @@ fn move_into(from: &str, dir: &str) -> Result<String> {
     Err(Error::other("aucun nom libre"))
 }
 
+/// Rend un élément au Bureau : à sa place et sous son nom d'origine si possible, sinon sur le premier Bureau de `dirs`.
+fn give_back(p: &str, dirs: &[String], origins: &BTreeMap<String, String>) -> Option<String> {
+    if let Some(from) = origins.get(&norm(p)) {
+        let known = dirs.iter().any(|d| norm(d) == norm(parent(from)));
+        if known && !Path::new(from).exists() && std::fs::rename(p, from).is_ok() {
+            return Some(from.clone());
+        }
+    }
+    move_into(p, dirs.first()?).ok()
+}
+
 fn is_partial(p: &str) -> bool {
     matches!(extension(p).as_str(), "crdownload" | "part" | "partial" | "download" | "tmp")
 }
@@ -58,7 +69,8 @@ fn is_recent(p: &str) -> bool {
 
 #[derive(Default)]
 pub struct Collected {
-    pub moved: usize,
+    /// Ancien et nouvel emplacement de chaque élément transféré.
+    pub moved: Vec<(String, String)>,
     /// Noms refusés par Windows (protégés ou ouverts) : ils restent de simples références.
     pub refused: Vec<String>,
     /// Des fichiers trop récents attendent un prochain passage.
@@ -87,8 +99,8 @@ pub fn collect(zones: &mut [Zone], desktop_dirs: &[String], reserve: &str, files
                 if is_dir {
                     folders.push((p.clone(), to.clone()));
                 }
+                out.moved.push((p.clone(), to.clone()));
                 *p = to;
-                out.moved += 1;
             }
             Err(_) => out.refused.push(crate::organizer::display_name(p)),
         }
@@ -112,10 +124,17 @@ fn placed(zones: &mut [Zone]) -> HashSet<String> {
 }
 
 /// Rend au Bureau les fichiers transférés qui ne sont plus dans aucune zone.
-pub fn release_files(zones: &mut [Zone], moved: &[String], desktop: &str) -> Vec<String> {
+pub fn release_files(zones: &mut [Zone], moved: &[String], dirs: &[String], origins: &BTreeMap<String, String>) -> Vec<String> {
     let used = placed(zones);
-    moved.iter().filter(|p| !used.contains(&norm(p)) && Path::new(p.as_str()).exists())
-        .filter_map(|p| move_into(p, desktop).ok()).collect()
+    let mut back = vec![];
+    for p in moved.iter().filter(|p| !used.contains(&norm(p)) && Path::new(p.as_str()).exists()) {
+        let Some(to) = give_back(p, dirs, origins) else { continue };
+        if Path::new(&to).is_dir() {
+            follow(zones, p, &to);
+        }
+        back.push(to);
+    }
+    back
 }
 
 /// Fichiers de `files` absents des zones et jamais transférés : renommés ou déposés là par l'utilisateur.
@@ -134,10 +153,17 @@ pub fn tracked(zones: &mut [Zone], moved: &[String], files: &str) -> Vec<String>
 }
 
 /// Rend au Bureau les raccourcis de la réserve qui ne sont plus dans aucune zone.
-pub fn release(zones: &mut [Zone], desktop: &str, reserve: &str) -> Vec<String> {
+pub fn release(zones: &mut [Zone], dirs: &[String], reserve: &str, origins: &BTreeMap<String, String>) -> Vec<String> {
     let used: HashSet<String> = static_tabs(zones).flat_map(|t| t.items.iter()).map(|p| norm(p)).collect();
     list_folder(reserve).unwrap_or_default().iter().filter(|p| !used.contains(&norm(p)))
-        .filter_map(|p| move_into(p, desktop).ok()).collect()
+        .filter_map(|p| give_back(p, dirs, origins)).collect()
+}
+
+/// Éléments qui devraient être revenus sur le Bureau, mais que Windows a refusé de déplacer.
+pub fn stranded(zones: &mut [Zone], moved: &[String], reserve: &str) -> Vec<String> {
+    let used = placed(zones);
+    moved.iter().cloned().chain(list_folder(reserve).unwrap_or_default())
+        .filter(|p| !used.contains(&norm(p)) && Path::new(p).exists()).collect()
 }
 
 /// Après la restauration d'une disposition : retrouve les raccourcis et fichiers qui ont changé de côté depuis.

@@ -4,12 +4,12 @@ use crate::dialogs::{ask, confirm, warn};
 use crate::geometry::Rect;
 use crate::gfx::Gfx;
 use crate::icons::Icons;
-use crate::lang::{self, tr, trf};
+use crate::lang::{self, count, tr, trf};
 use crate::menu::Menu;
 use crate::organizer::{self, is_virtual, norm, parent, static_tabs};
 use crate::overlay::Overlay;
 use crate::settings::SettingsWin;
-use crate::{skins, transfer};
+use crate::{skins, transfer, update};
 use crate::win::{self, FileOp, Screen, Watch};
 use crate::zone::{self, entry, Entry, ZoneWin};
 use std::cell::RefCell;
@@ -27,15 +27,33 @@ const MSG_FILES: u32 = WM_APP + 1;
 const MSG_ICONS: u32 = WM_APP + 2;
 const MSG_TRAY: u32 = WM_APP + 3;
 const MSG_PORTAL: u32 = WM_APP + 4;
+const MSG_UPDATE: u32 = WM_APP + 5;
 const T_TICK: usize = 1;
 const T_CLICK: usize = 2;
 const T_SAVE: usize = 3;
 const T_SYNC: usize = 4;
 const T_SCREENS: usize = 5;
+const T_UPDATE: usize = 6;
+const DAY: u64 = 24 * 3600;
 pub const HOTKEYS: [(&str, &str); 2] = [("Ctrl+Alt+P", "Zones au premier plan"), ("Ctrl+Alt+H", "Masquer ou afficher les zones")];
 const SORTS: [(&str, &str); 5] = [("manual", "Manuel"), ("name", "Nom"), ("type", "Type"), ("date", "Date de modification"), ("size", "Taille")];
 
 type Listings = Arc<Mutex<Vec<(String, Vec<Entry>)>>>;
+
+/// Résumé d'un rangement qui n'a pas encore eu lieu.
+pub struct Preview {
+    pub files: usize,
+    pub shortcuts: usize,
+    pub folders: usize,
+    pub files_dir: String,
+    pub reserve: String,
+    /// Par zone, ses onglets : titre et noms des éléments.
+    pub zones: Vec<Vec<(String, Vec<String>)>>,
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
 
 pub struct App {
     pub hwnd: HWND,
@@ -62,6 +80,9 @@ pub struct App {
     report: bool,
     /// Éléments que l'utilisateur vient de placer lui-même dans une zone.
     asked: HashSet<String>,
+    pub update: update::State,
+    /// Réponse du fil qui interroge GitHub : numéro de version, ou None en cas d'échec.
+    update_reply: Arc<Mutex<Option<String>>>,
     /// Bureau de remplacement (essais) : le vrai n'est alors ni lu ni modifié.
     fake_desktop: Option<String>,
 }
@@ -108,11 +129,13 @@ pub fn start(store: Store, fake_desktop: Option<String>) -> Result<()> {
         let app = App {
             hwnd, store, gfx: Gfx::new()?, icons: Icons::new(hwnd, MSG_ICONS), zones: vec![], settings: None, settings_dirty: false,
             overlays: vec![], screens: win::screens(), hidden: false, peeking: false, modal: 0, refused, drag: None,
-            queue: VecDeque::new(), clicks: Default::default(), watches: vec![], listings: Default::default(), tip, report: false, asked: HashSet::new(), fake_desktop,
+            queue: VecDeque::new(), clicks: Default::default(), watches: vec![], listings: Default::default(), tip, report: false, asked: HashSet::new(),
+            update: update::State::Idle, update_reply: Default::default(), fake_desktop,
         };
         APP.set(Some(app));
         SetTimer(Some(hwnd), T_TICK, 300, None);
         SetTimer(Some(hwnd), T_CLICK, 40, None);
+        SetTimer(Some(hwnd), T_UPDATE, 20_000, None);
     }
     dispatch(|a| {
         a.tray(NIM_ADD);
@@ -190,6 +213,65 @@ impl App {
         }
     }
 
+    /// Cherche une nouvelle version, sans bloquer l'interface.
+    pub fn check_update(&mut self) {
+        if self.update == update::State::Checking || cfg!(test) {
+            return;
+        }
+        self.update = update::State::Checking;
+        self.settings_dirty = true;
+        let (reply, hwnd) = (self.update_reply.clone(), self.hwnd.0 as isize);
+        std::thread::spawn(move || {
+            *reply.lock().unwrap_or_else(|e| e.into_inner()) = update::latest();
+            unsafe { let _ = PostMessageW(Some(HWND(hwnd as _)), MSG_UPDATE, WPARAM(0), LPARAM(0)); }
+        });
+    }
+
+    fn check_update_if_due(&mut self) {
+        self.timer(T_UPDATE, 3_600_000);
+        let s = &self.store.settings;
+        // Une date dans le futur (horloge déréglée) compte comme dépassée.
+        if s.check_updates && self.fake_desktop.is_none() && !(s.last_check..s.last_check.saturating_add(DAY)).contains(&now()) {
+            self.check_update();
+        }
+    }
+
+    fn update_ready(&mut self) {
+        let tag = self.update_reply.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.update_found(tag);
+    }
+
+    /// Retient le numéro publié et signale une nouvelle version, une seule fois. Renvoie vrai si elle est signalée.
+    pub fn update_found(&mut self, tag: Option<String>) -> bool {
+        self.settings_dirty = true;
+        let Some(tag) = tag else {
+            self.update = update::State::Failed;
+            return false;
+        };
+        self.update = update::State::Done;
+        let s = &mut self.store.settings;
+        (s.last_check, s.latest) = (now(), tag);
+        let new = update::available(&s.latest).filter(|v| *v != s.notified);
+        if let Some(v) = &new {
+            s.notified = v.clone();
+            self.notify(&trf("La version {} est disponible", v), tr("Cliquez ici pour la télécharger."));
+        }
+        self.commit();
+        new.is_some()
+    }
+
+    fn notify(&self, title: &str, text: &str) {
+        if cfg!(test) {
+            return;
+        }
+        unsafe {
+            let mut d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.hwnd, uID: 1, uFlags: NIF_INFO, dwInfoFlags: NIIF_INFO, ..Default::default() };
+            title.encode_utf16().take(63).enumerate().for_each(|(i, c)| d.szInfoTitle[i] = c);
+            text.encode_utf16().take(255).enumerate().for_each(|(i, c)| d.szInfo[i] = c);
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+        }
+    }
+
     pub fn show_tip(&mut self, text: &str) {
         let (x, y) = win::cursor();
         let mut utf: Vec<u16> = text.encode_utf16().chain([0]).collect();
@@ -253,17 +335,17 @@ impl App {
         let dirs = self.desktop_dirs();
         let (reserve, files) = (self.store.reserve(), self.files_dir());
         let (now, asked) = (std::mem::take(&mut self.report), std::mem::take(&mut self.asked));
-        let Store { zones, rules, free, moved, settings, .. } = &mut self.store;
+        let Store { zones, rules, free, moved, origins, settings, .. } = &mut self.store;
         // Avant tout classement, sinon les règles reprendraient aussitôt ce qui vient d'être retiré.
-        let back = dirs.first().map_or(vec![], |d| transfer::release_files(zones, moved, d));
+        let back = transfer::release_files(zones, moved, &dirs, origins);
         let mut changed = !back.is_empty();
         items.extend(back.iter().cloned());
         free.extend(back);
         changed |= organizer::reconcile(zones, rules, free, &items, &dirs, settings.hide_native);
         let done = transfer::collect(zones, &dirs, &reserve, files.as_deref(), now, &asked);
-        // Le premier dossier est le Bureau personnel, toujours accessible en écriture.
-        let back = dirs.first().map_or(vec![], |d| transfer::release(zones, d, &reserve));
-        changed |= done.moved > 0 || !back.is_empty();
+        let back = transfer::release(zones, &dirs, &reserve, origins);
+        changed |= !done.moved.is_empty() || !back.is_empty();
+        origins.extend(done.moved.iter().map(|(from, to)| (norm(to), from.clone())));
         free.extend(back);
         if let Some(f) = &files {
             let new = transfer::newcomers(zones, moved, f);
@@ -273,9 +355,14 @@ impl App {
             *moved = list;
         }
         if changed {
+            origins.retain(|p, _| Path::new(p).exists());
+        }
+        // Un fichier ouvert n'a pas pu revenir sur le Bureau : nouvel essai plus tard.
+        let waiting = done.waiting || !transfer::stranded(zones, moved, &reserve).is_empty();
+        if changed {
             self.commit();
         }
-        if done.waiting {
+        if waiting {
             self.timer(T_SYNC, 30_000);
         }
         if now && !done.refused.is_empty() {
@@ -510,12 +597,35 @@ impl App {
         self.add_zone(new);
     }
 
-    pub fn organize(&mut self) {
-        let (Ok(items), Some(s)) = (self.all_items(), self.screens.iter().find(|s| s.primary).copied()) else { return };
-        self.store.take_snapshot("Avant rangement automatique", true);
+    /// Zones et règles que créerait un rangement automatique, sans rien toucher.
+    fn layout(&self) -> Option<(Vec<Zone>, Vec<Rule>)> {
+        let (items, s) = (self.all_items().ok()?, self.screens.iter().find(|s| s.primary)?);
         let k = |v: i32| (v as f32 / s.scale) as i32;
         let area = (s.full.x + k(s.work.x - s.full.x), s.full.y + k(s.work.y - s.full.y), k(s.work.w), k(s.work.h));
-        let (mut zones, rules) = organizer::auto_layout(&items, area, self.store.settings.icon_size);
+        Some(organizer::auto_layout(&items, area, self.store.settings.icon_size))
+    }
+
+    /// Ce que ferait « Ranger », à montrer avant de déplacer quoi que ce soit.
+    pub fn preview(&self) -> Option<Preview> {
+        let (mut zones, _) = self.layout()?;
+        let dirs: Vec<String> = self.desktop_dirs().iter().map(|d| norm(d)).collect();
+        let on_desktop = |p: &str| dirs.contains(&norm(parent(p)));
+        let (shortcuts, files): (Vec<String>, Vec<String>) = static_tabs(&mut zones).flat_map(|t| t.items.clone())
+            .filter(|p| on_desktop(p) && Path::new(p).is_file()).partition(|p| transfer::is_shortcut(p));
+        let folders = self.desktop_items().ok()?.iter().filter(|p| on_desktop(p) && Path::new(p.as_str()).is_dir()).count();
+        let names = |t: &Tab| {
+            let mut v: Vec<String> = t.items.iter().map(|p| organizer::display_name(p)).collect();
+            v.sort_by_key(|n| n.to_lowercase());
+            v
+        };
+        Some(Preview { files: files.len(), shortcuts: shortcuts.len(), folders, files_dir: self.files_dir().unwrap_or_default(), reserve: self.store.reserve(),
+                       zones: zones.iter().map(|z| z.tabs.iter().map(|t| (t.title.clone(), names(t))).collect()).collect() })
+    }
+
+    pub fn organize(&mut self) {
+        let Some((mut zones, rules)) = self.layout() else { return };
+        self.store.take_snapshot("Avant rangement automatique", true);
+        self.store.remember();
         for z in &mut self.store.zones {
             z.tabs.retain(Tab::is_portal);
             z.active = 0;
@@ -536,6 +646,7 @@ impl App {
     pub fn apply_rules(&mut self) {
         let Ok(items) = self.all_items() else { return };
         self.store.take_snapshot("Avant application des règles", true);
+        self.store.remember();
         organizer::apply_rules(&mut self.store.zones, &self.store.rules, &items);
         self.store.free.clear();
         self.report = true;
@@ -546,12 +657,72 @@ impl App {
     pub fn restore(&mut self, index: usize) {
         let Some(s) = self.store.snapshots.get(index).cloned() else { return };
         self.store.restore_snapshot(s);
+        self.store.undo = None;
+        self.reload();
+    }
+
+    /// Les zones viennent d'être remplacées en bloc : retrouve leurs éléments et recrée les fenêtres.
+    fn reload(&mut self) {
         let places: Vec<String> = self.own_dirs().into_iter().chain(self.desktop_dirs()).collect();
+        let before: HashSet<String> = static_tabs(&mut self.store.zones).flat_map(|t| t.items.iter()).map(|p| norm(p)).collect();
         transfer::relink(&mut self.store.zones, &places);
+        // Un dossier retrouvé sur le Bureau avait été rangé là par l'utilisateur : il y retourne.
+        self.asked = static_tabs(&mut self.store.zones).flat_map(|t| t.items.iter()).map(|p| norm(p)).filter(|p| !before.contains(p)).collect();
+        self.report = true;
         self.commit();
         self.zones.clear();
         self.rebuild();
         self.sync();
+    }
+
+    /// Annule le dernier rangement : `sync` rend au Bureau ce qui n'est plus dans aucune zone.
+    pub fn undo(&mut self) {
+        let Some(u) = self.store.undo.take() else { return };
+        self.store.take_snapshot("Avant annulation", true);
+        (self.store.zones, self.store.rules, self.store.free) = (u.zones, u.rules, u.free);
+        self.store.settings.hide_native = u.hide_native;
+        // Ce qui se trouvait déjà dans « Documents\Parcelles » sans venir du Bureau y reste.
+        let origins = &self.store.origins;
+        self.store.moved.retain(|p| origins.contains_key(&norm(p)) || u.moved.contains(p));
+        self.reload();
+        self.report_stranded();
+    }
+
+    /// Vide les zones sur le Bureau. Seules restent celles qui affichent un dossier.
+    pub fn put_back(&mut self) {
+        self.store.take_snapshot("Avant retour sur le Bureau", true);
+        self.store.undo = None;
+        for z in &mut self.store.zones {
+            z.tabs.retain(Tab::is_portal);
+            z.active = 0;
+        }
+        self.store.zones.retain(|z| !z.tabs.is_empty());
+        self.store.rules.clear();
+        // Sinon tout élément du Bureau serait aussitôt repris par une zone.
+        self.store.settings.hide_native = false;
+        self.commit();
+        self.sync();
+        self.report_stranded();
+    }
+
+    pub fn stranded(&mut self) -> Vec<String> {
+        let reserve = self.store.reserve();
+        transfer::stranded(&mut self.store.zones, &self.store.moved, &reserve)
+    }
+
+    fn report_stranded(&mut self) {
+        let names: Vec<String> = self.stranded().iter().map(|p| organizer::display_name(p)).collect();
+        if !names.is_empty() && !cfg!(test) {
+            self.defer(move || warn(&trf("Ces éléments n'ont pas encore pu revenir sur le Bureau, sans doute parce qu'ils sont ouverts dans un logiciel : {}. Parcelles réessaiera.", &names.join(", "))));
+        }
+    }
+
+    /// Nombre d'éléments que « Appliquer » retirerait du Bureau.
+    fn leaving_by_rules(&mut self) -> usize {
+        let dirs: Vec<String> = self.desktop_dirs().iter().map(|d| norm(d)).collect();
+        let items = self.desktop_items().unwrap_or_default();
+        let Store { zones, rules, .. } = &mut self.store;
+        items.iter().filter(|p| dirs.contains(&norm(parent(p))) && Path::new(p.as_str()).is_file() && organizer::target_of(zones, rules, p).is_some()).count()
     }
 
     // ------------------------------------------------------------ éléments
@@ -644,6 +815,30 @@ pub fn new_portal(zone: Option<String>) {
             }
         }
     });
+}
+
+pub fn confirm_undo() {
+    if confirm(tr("Annuler le dernier rangement"), tr("Les zones et les règles créées depuis seront remplacées. Elles restent récupérables dans « Dispositions »."), tr("Rétablir")) {
+        dispatch(App::undo);
+    }
+}
+
+pub fn confirm_put_back() {
+    if confirm(tr("Tout remettre sur le Bureau"), tr("Remettre sur le Bureau tout ce que contiennent les zones, puis supprimer ces zones ?"), tr("Tout remettre")) {
+        dispatch(App::put_back);
+    }
+}
+
+pub fn confirm_rules() {
+    let n = with(App::leaving_by_rules).unwrap_or(0);
+    let text = format!("{}\n\n{}", count(n, "{} élément quittera le Bureau.", "{} éléments quitteront le Bureau."), tr("Rien n'est effacé, et vous pourrez annuler."));
+    if n == 0 || confirm(tr("Appliquer aux éléments présents"), &text, tr("Appliquer")) {
+        dispatch(App::apply_rules);
+    }
+}
+
+pub fn open_download() {
+    win::shell_execute(update::PAGE, None);
 }
 
 pub fn confirm_remove(tab: String) {
@@ -848,6 +1043,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 T_CLICK => if a.store.settings.dblclick_hide && a.modal == 0 && a.clicks.poll() { a.toggle_hidden() },
                 T_SAVE => a.save(),
                 T_SYNC => a.sync(),
+                T_UPDATE => a.check_update_if_due(),
                 _ => {
                     a.screens = win::screens();
                     (0..a.zones.len()).for_each(|i| a.place(i));
@@ -862,9 +1058,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             zones.iter_mut().filter(|z| z.entries.iter().any(|e| ready.contains(&e.path))).for_each(|z| z.dirty = true);
         }),
         MSG_PORTAL => dispatch(App::portals_ready),
+        MSG_UPDATE => dispatch(App::update_ready),
         MSG_TRAY => match lp.0 as u32 & 0xffff {
             WM_LBUTTONUP => dispatch(App::open_settings),
             WM_RBUTTONUP => tray_menu(),
+            NIN_BALLOONUSERCLICK => open_download(),
             _ => {}
         },
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => { SetTimer(Some(h), T_SCREENS, 500, None); }

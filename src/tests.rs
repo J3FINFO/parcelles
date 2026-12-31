@@ -659,7 +659,9 @@ fn folder_placed_by_hand_is_moved() {
     assert_eq!(get(|a| a.find_tab(&pid).unwrap().path.clone()), to);
     // Zone supprimée : le dossier revient avec son contenu ; l'homonyme n'a pas bougé.
     dispatch(|a| a.remove_tab(&id));
-    assert!(exists(&format!("{}\\note.txt", u.t.path("dossier (2)"))) && exists(&u.t.filed("dossier")));
+    // Il reprend son nom d'origine, et la zone qui l'affiche le suit encore.
+    assert!(exists(&format!("{}\\note.txt", u.t.path("dossier"))) && exists(&u.t.filed("dossier")));
+    assert_eq!(get(|a| a.find_tab(&pid).unwrap().path.clone()), u.t.path("dossier"));
 }
 
 #[test]
@@ -732,12 +734,15 @@ fn every_text_is_translated() {
         }
     }
     let sources = [include_str!("app.rs"), include_str!("settings.rs"), include_str!("dialogs.rs"), include_str!("overlay.rs"),
-                   include_str!("zone.rs"), include_str!("win.rs"), include_str!("config.rs"), include_str!("organizer.rs"), include_str!("skins.rs")];
+                   include_str!("zone.rs"), include_str!("win.rs"), include_str!("config.rs"), include_str!("organizer.rs"), include_str!("skins.rs"), include_str!("update.rs")];
     let mut used = 0;
     for s in sources {
-        for call in ["tr(\"", "trf(\""] {
+        for call in ["tr(\"", "trf(\"", "\"{} "] {
             for (at, _) in s.match_indices(call) {
-                let text = &s[at + call.len()..];
+                let text = &s[at + if call.starts_with('"') { 1 } else { call.len() }..];
+                if text.starts_with("{} –") {
+                    continue;
+                }
                 let key = text[..text.find('"').unwrap()].replace("\\\\", "\\");
                 assert!(keys.contains(&key.as_str()), "non traduit : {key}");
                 used += 1;
@@ -747,7 +752,7 @@ fn every_text_is_translated() {
     assert!(used > 140, "{used}");
     let lists = o::auto_titles().into_iter().chain(o::VIRTUAL.iter().map(|v| v.1)).chain(ACCENTS.iter().map(|c| c.1)).chain(app::HOTKEYS.iter().map(|h| h.1))
         .chain(crate::skins::FAMILIES).chain(crate::skins::SKINS.iter().map(|k| k.name))
-        .chain(["Avant rangement automatique", "Avant application des règles", "Avant restauration"]);
+        .chain(["Avant rangement automatique", "Avant application des règles", "Avant restauration", "Avant annulation", "Avant retour sur le Bureau"]);
     lists.for_each(|k| assert!(keys.contains(&k), "non traduit : {k}"));
 }
 
@@ -783,4 +788,119 @@ fn language_changes_live_and_keeps_user_titles() {
     }
     dispatch(|a| a.set_language("fr"));
     assert_eq!(titles(), ["Documents", "Images", "Autres", "Mes trucs"]);
+}
+
+#[test]
+fn undo_puts_files_back_where_they_were() {
+    let u = ui();
+    let before = u.t.list();
+    // Un homonyme attend déjà dans le dossier de Parcelles : « a.pdf » y devient « a (2).pdf ».
+    std::fs::create_dir_all(u.t.filed("")).unwrap();
+    std::fs::write(u.t.filed("a.pdf"), "autre").unwrap();
+    std::fs::write(u.t.path("lien.url"), "[InternetShortcut]\r\nURL=https://exemple.fr").unwrap();
+    let p = get(|a| a.preview().unwrap());
+    assert_eq!((p.files, p.shortcuts, p.folders), (4, 1, 1));
+    assert_eq!(u.t.list().len(), before.len() + 1, "l'aperçu ne déplace rien");
+    dispatch(App::organize);
+    assert_eq!(names(&u.t.list()), ["dossier"]);
+    assert_eq!(std::fs::read_to_string(u.t.filed("a (2).pdf")).unwrap(), "x");
+    dispatch(App::undo);
+    let mut back = u.t.list();
+    assert!(back.iter().any(|p| p.ends_with("lien.url")));
+    back.retain(|p| !p.ends_with("lien.url"));
+    assert_eq!(sorted(back), sorted(before));
+    assert_eq!(std::fs::read_to_string(u.t.path("a.pdf")).unwrap(), "x");
+    assert_eq!(std::fs::read_to_string(u.t.filed("a.pdf")).unwrap(), "autre");
+    assert!(get(|a| a.store.zones.is_empty() && a.store.rules.is_empty() && a.store.undo.is_none() && a.store.origins.is_empty()));
+    // Une fois annulé, plus rien ne repart.
+    dispatch(App::sync);
+    assert_eq!(u.t.list().len(), 6);
+}
+
+#[test]
+fn undo_keeps_previous_zones() {
+    let u = ui();
+    let t = Tab::named("À moi");
+    let id = t.id.clone();
+    dispatch(|a| a.add_zone(one(vec![t])));
+    dispatch(|a| a.assign(&[u.t.path("a.pdf"), u.t.path("dossier")], &id, None));
+    dispatch(App::organize);
+    assert!(get(|a| a.find_tab(&id).is_none()));
+    // L'annulation survit à un redémarrage.
+    dispatch(|a| { let _ = a.store.save(); });
+    assert!(Store::open(&u.t.0).undo.is_some());
+    dispatch(App::undo);
+    assert_eq!(sorted(names(&get(|a| a.find_tab(&id).unwrap().items.clone()))), ["a.pdf", "dossier"]);
+    assert_eq!(sorted(names(&u.t.list())), ["b.txt", "c.png", "d.zzz"]);
+    dispatch(App::sync);
+    assert_eq!(u.t.list().len(), 3);
+}
+
+#[test]
+fn put_back_empties_zones_and_retries_locked_files() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let u = ui();
+    dispatch(App::organize);
+    let first = get(|a| o::static_tabs(&mut a.store.zones).next().unwrap().id.clone());
+    dispatch(|a| a.assign(&[u.t.path("dossier")], &first, None));
+    dispatch(|a| a.add_zone(one(vec![Tab { kind: "portal".into(), path: u.t.0.display().to_string(), ..Tab::named("Direct") }])));
+    dispatch(|a| a.set_hide_native(true));
+    assert!(u.t.list().is_empty());
+    let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(u.t.filed("a.pdf")).unwrap();
+    dispatch(App::put_back);
+    assert_eq!(sorted(names(&u.t.list())), ["b.txt", "c.png", "d.zzz", "dossier"]);
+    assert_eq!(names(&get(App::stranded)), ["a.pdf"]);
+    assert_eq!(get(|a| a.store.zones.iter().map(|z| z.tab().title.clone()).collect::<Vec<_>>()), ["Direct"]);
+    drop(lock);
+    dispatch(App::sync);
+    assert_eq!(u.t.list().len(), 5);
+    assert!(get(App::stranded).is_empty());
+}
+
+#[test]
+fn update_versions() {
+    use crate::update::newer;
+    assert_eq!(newer("v1.10.0", "1.9.9").as_deref(), Some("1.10.0"));
+    for tag in ["v1.5.0", "1.4.9", "", "v2", "v2.0.0-beta", "v2.0.0.1", "../x"] {
+        assert_eq!(newer(tag, "1.5.0"), None, "{tag}");
+    }
+    let _u = ui();
+    get(|a| {
+        assert!(a.store.settings.check_updates);
+        assert!(!a.update_found(None) && a.store.settings.last_check == 0);
+        assert!(a.update_found(Some("v99.0.0".into())));
+        assert!(!a.update_found(Some("v99.0.0".into())), "une seule notification par version");
+        assert!(a.store.settings.last_check > 0);
+    });
+}
+
+/// Interroge vraiment GitHub : `cargo test -- --ignored github`.
+#[test]
+#[ignore]
+fn github_answers() {
+    let tag = crate::update::latest().expect("GitHub injoignable");
+    assert!(tag.starts_with('v'), "{tag}");
+}
+
+/// Captures de l'aperçu et de « À propos » (PARCELLES_RENDU).
+#[test]
+fn preview_and_updates_are_drawn() {
+    let _u = ui();
+    dispatch(App::open_settings);
+    let shot = |n: &str| if let Ok(d) = std::env::var("PARCELLES_RENDU") {
+        get(|a| a.settings.as_ref().unwrap().surface.as_ref().unwrap().save(&format!("{d}/{n}.bmp")));
+    };
+    for l in ["fr", "de", "zh"] {
+        dispatch(|a| a.set_language(l));
+        dispatch(|a| { let p = a.preview(); a.settings.as_mut().unwrap().preview = p; a.settings_dirty = true });
+        shot(&format!("apercu_{l}"));
+        dispatch(|a| a.show_page(6));
+        dispatch(|a| { a.update_found(Some("v99.0.0".into())); });
+        shot(&format!("maj_{l}"));
+        dispatch(|a| a.show_page(0));
+        assert!(get(|a| a.settings.as_ref().unwrap().preview.is_none()));
+    }
+    dispatch(App::organize);
+    dispatch(|a| a.show_page(0));
+    shot("zones_fr");
 }

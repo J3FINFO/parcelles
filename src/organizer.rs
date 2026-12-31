@@ -229,7 +229,7 @@ fn still_there(p: &str, desktop: &HashSet<String>, dirs: &HashSet<String>) -> bo
     Path::new(p).exists() || !Path::new(dir).is_dir()
 }
 
-fn target_of(zones: &mut [Zone], rules: &[Rule], p: &str) -> Option<String> {
+pub fn target_of(zones: &mut [Zone], rules: &[Rule], p: &str) -> Option<String> {
     let ids: HashSet<String> = static_tabs(zones).map(|t| t.id.clone()).collect();
     rules.iter().find(|r| ids.contains(&r.tab_id) && matches(r, p)).map(|r| r.tab_id.clone())
 }

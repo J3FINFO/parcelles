@@ -1,6 +1,6 @@
 //! Fenêtre des réglages, en mode immédiat : chaque événement redessine la page et
 //! récolte l'action du composant concerné. Tout changement s'applique aussitôt.
-use crate::app::{self, dispatch, App, HOTKEYS};
+use crate::app::{self, dispatch, App, Preview, HOTKEYS};
 use crate::config::{Rule, Settings, ACCENTS, APP_NAME, BUILD_DATE, VERSION};
 use crate::dialogs::{ask, confirm};
 use crate::gfx::*;
@@ -8,6 +8,7 @@ use crate::lang::{count, tr, trf, LANGUAGES};
 use crate::menu::Menu;
 use crate::organizer::{rule_categories, static_tabs, CATEGORIES, PATTERN};
 use crate::skins::{self, Skin, FAMILIES, SKINS};
+use crate::update::{self, State};
 use crate::win;
 use std::collections::HashMap;
 use windows::core::{w, HSTRING, PCWSTR};
@@ -74,6 +75,8 @@ pub struct SettingsWin {
     pub rule_cat: String,
     rule_pattern: String,
     rule_tab: String,
+    /// Rangement proposé, en attente de confirmation.
+    pub preview: Option<Preview>,
 }
 
 impl Drop for SettingsWin {
@@ -319,9 +322,49 @@ fn choose(a: &mut App, options: Vec<(String, String)>, current: String, set: fn(
     });
 }
 
+/// Ce que « Ranger » va faire, élément par élément.
+fn preview(p: &Preview) -> Vec<Block> {
+    let mut v = vec![row(tr("Voici ce que Parcelles va faire"), tr("Rien n'est encore déplacé. Vos zones actuelles seront remplacées, sauf celles qui affichent un dossier. Vous pourrez annuler."), vec![
+        button(tr("Annuler"), |a| a.show_page(0)),
+        primary(tr("Ranger"), |a| { a.show_page(0); a.organize() }),
+    ])];
+    if p.files > 0 {
+        v.push(row(&count(p.files, "{} fichier quitte le Bureau", "{} fichiers quittent le Bureau"), &trf("Vers {}", &p.files_dir), vec![]));
+    }
+    if p.shortcuts > 0 {
+        v.push(row(&count(p.shortcuts, "{} raccourci quitte le Bureau", "{} raccourcis quittent le Bureau"), &trf("Vers {}", &p.reserve), vec![]));
+    }
+    if p.folders > 0 {
+        v.push(row(&count(p.folders, "{} dossier reste sur le Bureau", "{} dossiers restent sur le Bureau"), "", vec![]));
+    }
+    let zone = |tabs: &Vec<(String, Vec<String>)>| Block::Card(tabs.iter().map(|(title, names)| row(title, &names.join(", "), vec![Text(names.len().to_string())])).collect());
+    [Block::Card(v)].into_iter().chain(p.zones.iter().map(zone)).collect()
+}
+
+/// Version en service, nouvelle version éventuelle et recherche.
+fn updates(a: &App) -> Vec<Row> {
+    let s = &a.store.settings;
+    let new = update::available(&s.latest);
+    let status = match a.update {
+        State::Checking => tr("Vérification en cours…"),
+        State::Failed => tr("Vérification impossible. Réessayez plus tard."),
+        State::Done if new.is_none() => tr("Parcelles est à jour."),
+        _ => "",
+    };
+    let mut v = vec![];
+    if let Some(n) = new {
+        v.push(row(&trf("La version {} est disponible", &n), &trf("Vous utilisez la version {}.", VERSION), vec![primary(tr("Télécharger"), |a| a.defer(app::open_download))]));
+    }
+    v.push(row(tr("Mises à jour"), status, vec![button(tr("Vérifier maintenant"), App::check_update)]));
+    v.push(row(tr("Vérifier automatiquement"), tr("Une fois par jour, Parcelles demande à GitHub le numéro de la dernière version. Rien n'est téléchargé ni installé sans vous."),
+               vec![switch(s, |s| &mut s.check_updates, App::commit)]));
+    v
+}
+
 fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
     let set = a.store.settings.clone();
     match s.page {
+        0 if s.preview.is_some() => preview(s.preview.as_ref().unwrap()),
         0 => {
             let mut tabs = vec![];
             for t in a.store.zones.iter().flat_map(|z| &z.tabs) {
@@ -333,13 +376,26 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
             if tabs.is_empty() {
                 tabs.push(row(tr("Aucune zone pour l'instant"), tr("Rangez votre Bureau automatiquement ou tracez votre première zone."), vec![]));
             }
+            let mut first = vec![
+                row(tr("Ranger mon Bureau"), tr("Crée une zone par type d'élément, avec des onglets par usage, et y transfère les raccourcis ainsi que les fichiers, déplacés dans « Documents\\Parcelles ». Les dossiers restent sur le Bureau, sauf si vous les glissez vous-même dans une zone. La disposition actuelle est conservée dans « Dispositions »."),
+                    vec![primary(tr("Ranger"), |a| {
+                    let p = a.preview();
+                    if let Some(s) = &mut a.settings { s.preview = p }
+                    a.settings_dirty = true;
+                })]),
+                row(tr("Tracer une zone"), tr("Dessinez-la directement sur l'écran."), vec![button(tr("Tracer"), App::draw_zone)]),
+                row(tr("Afficher un dossier"), tr("La zone montre en direct le contenu d'un dossier."), vec![button(tr("Choisir…"), |a| a.defer(|| app::new_portal(None)))]),
+            ];
+            if a.store.undo.is_some() {
+                first.insert(1, row(tr("Annuler le dernier rangement"), tr("Les zones et les règles d'avant sont rétablies. Ce que le rangement a retiré du Bureau y revient."),
+                                    vec![button(tr("Rétablir"), |a| a.defer(app::confirm_undo))]));
+            }
+            if static_tabs(&mut a.store.zones).any(|t| !t.items.is_empty()) {
+                first.push(row(tr("Tout remettre sur le Bureau"), tr("Vide et supprime les zones, sauf celles qui affichent un dossier. À faire avant de désinstaller Parcelles."),
+                               vec![button(tr("Tout remettre"), |a| a.defer(app::confirm_put_back))]));
+            }
             vec![
-                Block::Card(vec![
-                    row(tr("Ranger mon Bureau"), tr("Crée une zone par type d'élément, avec des onglets par usage, et y transfère les raccourcis ainsi que les fichiers, déplacés dans « Documents\\Parcelles ». Les dossiers restent sur le Bureau, sauf si vous les glissez vous-même dans une zone. La disposition actuelle est conservée dans « Dispositions »."),
-                        vec![primary(tr("Ranger"), App::organize)]),
-                    row(tr("Tracer une zone"), tr("Dessinez-la directement sur l'écran."), vec![button(tr("Tracer"), App::draw_zone)]),
-                    row(tr("Afficher un dossier"), tr("La zone montre en direct le contenu d'un dossier."), vec![button(tr("Choisir…"), |a| a.defer(|| app::new_portal(None)))]),
-                ]),
+                Block::Card(first),
                 Block::Card(tabs),
             ]
         }
@@ -442,7 +498,7 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
                         a.commit();
                     }))]),
                     row("", "", fields),
-                    row(tr("Appliquer aux éléments présents"), tr("Range à nouveau tout le Bureau selon les règles."), vec![button(tr("Appliquer"), App::apply_rules)]),
+                    row(tr("Appliquer aux éléments présents"), tr("Range à nouveau tout le Bureau selon les règles."), vec![button(tr("Appliquer"), |a| a.defer(app::confirm_rules))]),
                 ]),
             ]
         }
@@ -472,11 +528,12 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
                 Block::Card(list),
             ]
         }
-        _ => vec![Block::Card(vec![
+        _ => vec![Block::Card([vec![
             row(&format!("{APP_NAME} {VERSION}"), &trf("Version du {}", BUILD_DATE), vec![Logo]),
+        ], updates(a), vec![
             row(tr("Raccourcis et fichiers"), tr("Ce que vous placez dans une zone quitte le Bureau et y revient quand la zone est supprimée. Fichiers et dossiers sont gardés dans « Documents\\Parcelles ». Une règle ne déplace jamais un dossier."), vec![]),
             row(tr("Quitter Parcelles"), tr("Les icônes de Windows sont rétablies."), vec![button(tr("Quitter"), |_| app::quit())]),
-        ])],
+        ]].into_iter().flatten().collect())],
     }
 }
 
@@ -500,7 +557,7 @@ impl App {
                 set_title(hwnd);
                 win::dark_titlebar(hwnd, self.store.settings.theme != "light");
                 self.settings = Some(SettingsWin { hwnd, surface: None, page: 0, scroll: 0.0, max_scroll: 0.0, mouse: (-1.0, -1.0), press: None, focus: None,
-                                                   stops: 0, knobs: HashMap::new(), rule_cat: CATEGORIES[0].0.into(), rule_pattern: String::new(), rule_tab: String::new() });
+                                                   stops: 0, knobs: HashMap::new(), rule_cat: CATEGORIES[0].0.into(), rule_pattern: String::new(), rule_tab: String::new(), preview: None });
             }
         }
         let h = self.settings.as_ref().unwrap().hwnd;
@@ -518,6 +575,7 @@ impl App {
     pub fn show_page(&mut self, page: usize) {
         if let Some(s) = &mut self.settings {
             (s.page, s.scroll) = (page, 0.0);
+            s.preview = None;
             s.knobs.clear();
         }
         self.settings_dirty = true;

@@ -9,12 +9,14 @@ Organize your Windows desktop into zones. An original, lightweight app (a single
 ## Features
 
 - **Automatic tidying**: programs, documents, pictures… sorted into zones, with tabs by use (Games, Internet, PDF, Spreadsheets…).
+- **Preview and undo**: see what will be moved before tidying, undo the last tidying, or put everything back on the desktop.
 - **Rules**: new desktop items go to the right zone, by type or by pattern (`invoice*; *.pdf`).
 - **50 skins**: modern, neon, classic, old school and fantasy, with adjustable opacity and color.
 - **Seven languages**: French, English, Spanish, German, Italian, Portuguese, Simplified Chinese. Parcelles follows the Windows language.
 - **Zones**: move, resize, snap, collapse, tabs, merge and detach.
 - **Folder zones**: the contents of a folder, shown live.
 - **Layouts**: save and restore the arrangement of your zones.
+- **Updates**: once a day, Parcelles asks GitHub for the latest version number (can be turned off in “About”). Nothing is downloaded or installed without you.
 - Double-click the desktop to hide everything; shortcuts Ctrl+Alt+P and Ctrl+Alt+H.
 
 ![Settings](docs/reglages.png)
@@ -27,6 +29,8 @@ Parcelles **really moves** what you put in a zone:
 - files, and folders you drag in yourself, go to `Documents\Parcelles`.
 
 Nothing is erased or overwritten. An item removed from a zone, or whose zone is deleted, goes back to the desktop. However, links and recent-file lists that pointed to the old location are not updated.
+
+Before removing Parcelles, use “Put everything back on the desktop” on the “Zones” page.
 
 ## Building
 

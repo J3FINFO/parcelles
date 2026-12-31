@@ -1,12 +1,13 @@
 //! Modèle de données et configuration JSON. Les clés inconnues ou absentes sont tolérées.
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const APP_NAME: &str = "Parcelles";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const BUILD_DATE: &str = "31/12/2026 16:05";
+pub const BUILD_DATE: &str = "31/12/2026 16:30";
 pub const ACCENTS: [(&str, &str); 8] = [
     ("#8DBF67", "Mousse"), ("#4FB3A5", "Lagune"), ("#5C9DE0", "Ciel"), ("#A58BE0", "Lavande"),
     ("#DE7FA7", "Rose"), ("#E2725B", "Brique"), ("#E3A94B", "Ocre"), ("#A9B0A6", "Pierre"),
@@ -113,13 +114,20 @@ pub struct Settings {
     pub snap: bool,
     pub animations: bool,
     pub welcomed: bool,
+    pub check_updates: bool,
+    /// Dernière recherche réussie, en secondes depuis 1970.
+    pub last_check: u64,
+    /// Dernier numéro publié connu, et celui déjà signalé par une notification.
+    pub latest: String,
+    pub notified: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings { language: String::new(), theme: "dark".into(), skin: String::new(), accent: ACCENTS[0].0.into(), opacity: 62, blur: true,
                    icon_size: 48, show_labels: true, hide_native: false, dblclick_hide: true,
-                   hover_expand: true, snap: true, animations: true, welcomed: false }
+                   hover_expand: true, snap: true, animations: true, welcomed: false,
+                   check_updates: true, last_check: 0, latest: String::new(), notified: String::new() }
     }
 }
 
@@ -133,6 +141,17 @@ pub struct Snapshot {
     pub rules: Vec<Rule>,
 }
 
+/// État d'avant le dernier rangement, pour pouvoir l'annuler.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Undo {
+    pub zones: Vec<Zone>,
+    pub rules: Vec<Rule>,
+    pub free: Vec<String>,
+    pub moved: Vec<String>,
+    pub hide_native: bool,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Data {
@@ -141,6 +160,8 @@ struct Data {
     rules: Vec<Rule>,
     free: Vec<String>,
     moved: Vec<String>,
+    origins: BTreeMap<String, String>,
+    undo: Option<Undo>,
     snapshots: Vec<Snapshot>,
 }
 
@@ -153,6 +174,9 @@ pub struct Store {
     pub free: Vec<String>,
     /// Fichiers transférés du Bureau vers « Documents\Parcelles ».
     pub moved: Vec<String>,
+    /// Emplacement d'origine de ce qui a quitté le Bureau, par chemin actuel normalisé.
+    pub origins: BTreeMap<String, String>,
+    pub undo: Option<Undo>,
     pub snapshots: Vec<Snapshot>,
 }
 
@@ -173,6 +197,7 @@ impl Store {
         data.settings.opacity = data.settings.opacity.clamp(0, 100);
         data.zones.iter_mut().for_each(Zone::repair);
         Store { file, settings: data.settings, zones: data.zones, rules: data.rules, free: data.free, moved: data.moved,
+                origins: data.origins, undo: data.undo,
                 snapshots: data.snapshots }
     }
 
@@ -184,6 +209,7 @@ impl Store {
     pub fn save(&self) -> std::io::Result<()> {
         let data = Data { settings: self.settings.clone(), zones: self.zones.clone(),
                           rules: self.rules.clone(), free: self.free.clone(), moved: self.moved.clone(),
+                          origins: self.origins.clone(), undo: self.undo.clone(),
                           snapshots: self.snapshots.clone() };
         if let Some(p) = self.file.parent() {
             std::fs::create_dir_all(p)?;
@@ -201,6 +227,12 @@ impl Store {
             autos += s.auto as usize;
             !s.auto || autos <= MAX_AUTO_SNAPSHOTS
         });
+    }
+
+    /// À appeler avant un rangement : c'est l'état que « Annuler » rétablira.
+    pub fn remember(&mut self) {
+        self.undo = Some(Undo { zones: self.zones.clone(), rules: self.rules.clone(), free: self.free.clone(),
+                                moved: self.moved.clone(), hide_native: self.settings.hide_native });
     }
 
     pub fn restore_snapshot(&mut self, snap: Snapshot) {

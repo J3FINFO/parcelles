@@ -2,6 +2,12 @@
 //!
 //! CHANGELOG
 //! ---------
+//! 1.5.5 (31/12/2026 16:30)
+//!   - « Ranger » montre d'abord ce qui va être déplacé, et où, avant toute action.
+//!   - « Annuler le dernier rangement » : zones, règles et fichiers reviennent, sous leur nom d'origine.
+//!   - « Tout remettre sur le Bureau », à utiliser avant de désinstaller Parcelles.
+//!   - Un fichier ouvert dans un logiciel est signalé, puis rendu au Bureau dès que possible.
+//!   - Recherche quotidienne d'une nouvelle version sur GitHub, désactivable ; rien n'est installé seul.
 //! 1.5.0 (31/12/2026 16:05)
 //!   - Septième langue : chinois simplifié, avec une police adaptée.
 //!   - Les vignettes des skins sont traduites elles aussi.
@@ -53,6 +59,7 @@ mod overlay;
 mod settings;
 mod skins;
 mod transfer;
+mod update;
 #[cfg(test)]
 mod tests;
 mod win;

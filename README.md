@@ -9,12 +9,14 @@ Organisez le Bureau de Windows en zones. Application originale et légère (un s
 ## Fonctions
 
 - **Rangement automatique** : programmes, documents, images… répartis en zones et en onglets par usage (Jeux, Internet, PDF, Tableurs…).
+- **Aperçu et annulation** : voyez ce qui va être déplacé avant de ranger, annulez le dernier rangement, ou remettez tout sur le Bureau.
 - **Règles** : les nouveaux éléments du Bureau rejoignent la bonne zone, par type ou par motif (`facture*; *.pdf`).
 - **50 skins** : moderne, fluo, classique, old school et fantaisie, avec opacité et couleur réglables.
 - **Sept langues** : français, anglais, espagnol, allemand, italien, portugais, chinois simplifié. Parcelles suit celle de Windows.
 - **Zones** : déplacement, redimensionnement, aimantation, repli, onglets, fusion et détachement.
 - **Zones « dossier »** : le contenu d'un dossier affiché en direct.
 - **Dispositions** : enregistrez et restaurez l'agencement de vos zones.
+- **Mises à jour** : une fois par jour, Parcelles demande à GitHub le numéro de la dernière version (désactivable dans « À propos »). Rien n'est téléchargé ni installé sans vous.
 - Double-clic sur le Bureau pour tout masquer, raccourcis Ctrl+Alt+P et Ctrl+Alt+H.
 
 ![Réglages](docs/reglages.png)
@@ -27,6 +29,8 @@ Parcelles **déplace réellement** ce qui est placé dans une zone :
 - les fichiers, et les dossiers que vous glissez vous-même, vont dans `Documents\Parcelles`.
 
 Rien n'est effacé ni écrasé. Un élément retiré d'une zone, ou dont la zone est supprimée, revient sur le Bureau. En revanche, les liens et listes de fichiers récents qui visaient l'ancien emplacement ne suivent pas.
+
+Avant de supprimer Parcelles, utilisez « Tout remettre sur le Bureau » dans la page « Zones ».
 
 ## Compiler
 
