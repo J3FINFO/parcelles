@@ -2,6 +2,9 @@
 //!
 //! CHANGELOG
 //! ---------
+//! 1.5.0 (31/12/2026 16:05)
+//!   - Septième langue : chinois simplifié, avec une police adaptée.
+//!   - Les vignettes des skins sont traduites elles aussi.
 //! 1.4.0 (31/12/2026 15:59)
 //!   - Interface en six langues : français, anglais, espagnol, allemand, italien, portugais.
 //!     Parcelles suit la langue de Windows ; le choix se fait dans « Apparence », sans redémarrer.

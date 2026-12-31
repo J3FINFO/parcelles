@@ -11,7 +11,7 @@ Organisez le Bureau de Windows en zones. Application originale et légère (un s
 - **Rangement automatique** : programmes, documents, images… répartis en zones et en onglets par usage (Jeux, Internet, PDF, Tableurs…).
 - **Règles** : les nouveaux éléments du Bureau rejoignent la bonne zone, par type ou par motif (`facture*; *.pdf`).
 - **50 skins** : moderne, fluo, classique, old school et fantaisie, avec opacité et couleur réglables.
-- **Six langues** : français, anglais, espagnol, allemand, italien, portugais. Parcelles suit celle de Windows.
+- **Sept langues** : français, anglais, espagnol, allemand, italien, portugais, chinois simplifié. Parcelles suit celle de Windows.
 - **Zones** : déplacement, redimensionnement, aimantation, repli, onglets, fusion et détachement.
 - **Zones « dossier »** : le contenu d'un dossier affiché en direct.
 - **Dispositions** : enregistrez et restaurez l'agencement de vos zones.

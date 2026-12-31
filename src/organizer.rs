@@ -24,7 +24,7 @@ const APPS: &str = "Applications";
 const OTHER_DOCUMENTS: &str = "Autres documents";
 const UNSORTED: &str = "Non classés";
 /// Suffixe que Windows donne aux raccourcis, selon sa langue.
-const SHORTCUT_SUFFIXES: [&str; 6] = [" - Raccourci", " - Shortcut", " - Acceso directo", " - Verknüpfung", " - Collegamento", " - Atalho"];
+const SHORTCUT_SUFFIXES: [&str; 7] = [" - Raccourci", " - Shortcut", " - Acceso directo", " - Verknüpfung", " - Collegamento", " - Atalho", " - 快捷方式"];
 
 /// Sous-catégories de documents, par extension : (nom, extensions)
 const DOCUMENT_KINDS: [(&str, &str); 4] = [

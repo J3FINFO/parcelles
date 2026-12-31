@@ -157,7 +157,7 @@ pub struct Gfx {
     factory: ID2D1Factory,
     rt: ID2D1DCRenderTarget,
     dw: IDWriteFactory,
-    formats: RefCell<HashMap<(Font, &'static str), (IDWriteTextFormat, IDWriteInlineObject)>>,
+    formats: RefCell<HashMap<(Font, &'static str, &'static str), (IDWriteTextFormat, IDWriteInlineObject)>>,
     /// Police du skin en cours, pour le texte courant ; vide : celle de Windows.
     family: Cell<&'static str>,
     round: ID2D1StrokeStyle,
@@ -186,7 +186,9 @@ impl Gfx {
 
     fn format(&self, font: Font) -> Option<(IDWriteTextFormat, IDWriteInlineObject)> {
         let skin = if matches!(font, Font::Body | Font::Strong) { self.family.get() } else { "" };
-        if let Some(f) = self.formats.borrow().get(&(font, skin)) {
+        // La langue guide le choix de la police de secours : sans elle, le chinois sort en glyphes japonais.
+        let locale = crate::lang::locale();
+        if let Some(f) = self.formats.borrow().get(&(font, skin, locale)) {
             return Some(f.clone());
         }
         let (name, weight, size) = match font {
@@ -204,9 +206,9 @@ impl Gfx {
             });
             let family = [skin, name].into_iter().find(|n| !n.is_empty() && exists(n)).unwrap_or("Segoe UI");
             let f = self.dw.CreateTextFormat(&HSTRING::from(family), None, weight, DWRITE_FONT_STYLE_NORMAL,
-                                             DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from("fr-fr")).ok()?;
+                                             DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from(locale)).ok()?;
             let dots = self.dw.CreateEllipsisTrimmingSign(&f).ok()?;
-            self.formats.borrow_mut().insert((font, skin), (f.clone(), dots.clone()));
+            self.formats.borrow_mut().insert((font, skin, locale), (f.clone(), dots.clone()));
             Some((f, dots))
         }
     }

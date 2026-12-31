@@ -732,7 +732,7 @@ fn every_text_is_translated() {
         }
     }
     let sources = [include_str!("app.rs"), include_str!("settings.rs"), include_str!("dialogs.rs"), include_str!("overlay.rs"),
-                   include_str!("zone.rs"), include_str!("win.rs"), include_str!("config.rs"), include_str!("organizer.rs")];
+                   include_str!("zone.rs"), include_str!("win.rs"), include_str!("config.rs"), include_str!("organizer.rs"), include_str!("skins.rs")];
     let mut used = 0;
     for s in sources {
         for call in ["tr(\"", "trf(\""] {

@@ -298,7 +298,7 @@ pub fn thumbnail(g: &Gfx, k: &Skin, r: Rc) {
         }
         g.text(tr(k.name), rc(t.x + 4.0, t.y, t.w - 4.0, t.h), Font::Strong, col(k.title, 1.0), Align::Left);
         let cell = (z.w - 12.0) / 3.0;
-        for (i, (label, c)) in [("Notes", "#F2C14E"), ("Photos", "#4FB3A5"), ("Jeux", "#E2725B")].into_iter().enumerate() {
+        for (i, (label, c)) in [(tr("Notes"), "#F2C14E"), (tr("Photos"), "#4FB3A5"), (tr("Jeux"), "#E2725B")].into_iter().enumerate() {
             let b = rc(z.x + 6.0 + i as f32 * cell, z.y + head + 5.0, cell, z.h - head - 11.0);
             if i == 0 {
                 g.fill(b.inset(1.0), k.radius.min(7.0), col(k.accent, 0.35));
