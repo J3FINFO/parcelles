@@ -328,6 +328,11 @@ impl App {
     }
 
     pub fn sync(&mut self) {
+        // Déplacer ou reclasser maintenant ferait échouer le renommage en cours sur le Bureau.
+        if self.fake_desktop.is_none() && win::desktop_renaming() {
+            self.timer(T_SYNC, 1500);
+            return;
+        }
         let Ok(mut items) = self.desktop_items() else {
             self.timer(T_SYNC, 2000); // Bureau momentanément illisible : ne rien retirer
             return;
@@ -781,14 +786,22 @@ impl App {
 
     pub fn rename(&mut self, e: &Entry, name: &str) -> std::result::Result<(), String> {
         let ext = organizer::file_name(&e.path).strip_prefix(e.name.as_str()).unwrap_or("");
+        let name = if ext.is_empty() && !e.is_dir { organizer::keep_extension(&e.path, name) } else { name.to_string() };
         let new = format!("{}\\{name}{ext}", parent(&e.path).trim_end_matches('\\'));
+        let failed = |why: &str| trf("Renommage impossible : {}.", why);
         if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-            return Err(tr("caractère interdit dans le nom").into());
+            return Err(failed(tr("caractère interdit dans le nom")));
         }
         if Path::new(&new).exists() && norm(&new) != norm(&e.path) {
-            return Err(tr("ce nom est déjà utilisé").into());
+            return Err(failed(tr("ce nom est déjà utilisé")));
         }
-        std::fs::rename(&e.path, &new).map_err(|e| e.to_string())?;
+        std::fs::rename(&e.path, &new).map_err(|err| match err.raw_os_error().map(|c| WIN32_ERROR(c as u32)) {
+            Some(ERROR_SHARING_VIOLATION) => busy(&[e.path.clone()]),
+            // Un dossier dont le contenu est ouvert répond « accès refusé ».
+            Some(ERROR_ACCESS_DENIED) if e.is_dir => busy(&[e.path.clone()]),
+            Some(ERROR_ACCESS_DENIED) => trf("Windows refuse cette modification, faute de droits suffisants : {}.", &e.name),
+            _ => failed(&err.to_string()),
+        })?;
         let old = norm(&e.path);
         static_tabs(&mut self.store.zones).flat_map(|t| t.items.iter_mut()).filter(|p| norm(p) == old).for_each(|p| *p = new.clone());
         self.commit();
@@ -815,6 +828,26 @@ pub fn new_portal(zone: Option<String>) {
             }
         }
     });
+}
+
+/// Explique ce qui empêche de modifier des éléments ouverts, en nommant les logiciels si Windows les connaît.
+fn busy(paths: &[String]) -> String {
+    let names: Vec<String> = paths.iter().map(|p| organizer::display_name(p)).collect();
+    let apps = win::users_of(paths);
+    let advice = if apps.is_empty() { tr("Fermez les fichiers et les fenêtres concernés, puis réessayez.").to_string() }
+                 else { trf("Fermez d'abord {}, puis réessayez.", &apps.join(", ")) };
+    trf("Ouverts dans un logiciel : {}.", &names.join(", ")) + " " + &advice
+}
+
+/// Met à la corbeille ce qui peut l'être et explique le reste.
+fn recycle(paths: Vec<String>) {
+    let (locked, free): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| win::in_use(p));
+    if !free.is_empty() {
+        win::file_operation(FileOp::Recycle, &free, "");
+    }
+    if !locked.is_empty() {
+        warn(&busy(&locked));
+    }
 }
 
 pub fn confirm_undo() {
@@ -1008,7 +1041,8 @@ pub fn item_menu(id: &str, pos: (i32, i32)) {
             }));
         }
     }
-    if real.len() == sel.len() {
+    // La Corbeille et les autres icônes de Windows ne sont pas des fichiers : elles sont ignorées.
+    if !real.is_empty() {
         m.separator();
         let text = real.join("\r\n");
         m.item(tr("Copier le chemin"), move || win::copy_text(&text));
@@ -1019,11 +1053,11 @@ pub fn item_menu(id: &str, pos: (i32, i32)) {
                 let mut error = None;
                 dispatch(|a| error = a.rename(&e, &n).err());
                 if let Some(e) = error {
-                    warn(&trf("Renommage impossible : {}.", &e));
+                    warn(&e);
                 }
             });
         }
-        m.item(tr("Mettre à la corbeille"), move || { win::file_operation(FileOp::Recycle, &real, ""); });
+        m.item(tr("Mettre à la corbeille"), move || recycle(real));
         if one {
             m.separator();
             m.item(tr("Propriétés"), open(vec![first], Some("properties")));

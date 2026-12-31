@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const APP_NAME: &str = "Parcelles";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const BUILD_DATE: &str = "31/12/2026 16:30";
+pub const BUILD_DATE: &str = "31/12/2026 16:57";
 pub const ACCENTS: [(&str, &str); 8] = [
     ("#8DBF67", "Mousse"), ("#4FB3A5", "Lagune"), ("#5C9DE0", "Ciel"), ("#A58BE0", "Lavande"),
     ("#DE7FA7", "Rose"), ("#E2725B", "Brique"), ("#E3A94B", "Ocre"), ("#A9B0A6", "Pierre"),

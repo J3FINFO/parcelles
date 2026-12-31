@@ -858,6 +858,40 @@ fn put_back_empties_zones_and_retries_locked_files() {
 }
 
 #[test]
+fn rename_keeps_extension_and_names_the_blocker() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for (path, typed, want) in [("C:\\a\\Budget.xlsx", "Nouveau", "Nouveau.xlsx"), ("C:\\a\\Budget.XLSX", "Rapport v1.2", "Rapport v1.2.XLSX"),
+                                ("C:\\a\\b.txt", "b.md", "b.md"), ("C:\\a\\b.txt", "c.TXT", "c.TXT"), ("C:\\a\\LISEZMOI", "lu", "lu")] {
+        assert_eq!(o::keep_extension(path, typed), want);
+    }
+    let u = ui();
+    let (t, lnk) = (Tab::default(), u.t.path("run.exe - Raccourci.url"));
+    let id = t.id.clone();
+    dispatch(|a| a.add_zone(one(vec![t])));
+    // Un raccourci tout juste créé reste sur le Bureau, le temps d'être nommé.
+    std::fs::write(&lnk, "[InternetShortcut]").unwrap();
+    dispatch(|a| { a.find_tab(&id).unwrap().items.push(lnk.clone()); a.sync() });
+    assert!(exists(&lnk));
+    dispatch(|a| a.assign(&[u.t.path("b.txt"), u.t.path("dossier"), lnk.clone()], &id, None));
+    assert!(!exists(&lnk), "placé à la main, il part aussitôt");
+    let e = zone::entry(&u.t.filed("b.txt"));
+    let lock = std::fs::File::options().read(true).share_mode(1).open(&e.path).unwrap();
+    assert!(win::in_use(&e.path) && !win::in_use(&u.t.filed("dossier")));
+    let why = get(|a| a.rename(&e, "z")).unwrap_err();
+    assert!(why.starts_with("Ouverts dans un logiciel : b.txt. Fermez d'abord "), "{why}");
+    drop(lock);
+    dispatch(|a| a.rename(&e, "z").unwrap());
+    assert!(exists(&u.t.filed("z.txt")));
+    // Un dossier dont un fichier est ouvert ne peut pas être renommé non plus.
+    let d = zone::entry(&u.t.filed("dossier"));
+    let lock = std::fs::File::options().write(true).create(true).truncate(false).share_mode(1).open(format!("{}\\n.txt", d.path)).unwrap();
+    assert!(get(|a| a.rename(&d, "rebut")).unwrap_err().starts_with("Ouverts dans un logiciel : dossier."));
+    drop(lock);
+    dispatch(|a| a.rename(&d, "rebut").unwrap());
+    assert!(exists(&u.t.filed("rebut")));
+}
+
+#[test]
 fn update_versions() {
     use crate::update::newer;
     assert_eq!(newer("v1.10.0", "1.9.9").as_deref(), Some("1.10.0"));

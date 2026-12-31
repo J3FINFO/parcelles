@@ -89,6 +89,14 @@ pub fn extension(p: &str) -> String {
     Path::new(file_name(p)).extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase())
 }
 
+/// Nom à donner à `path` quand l'utilisateur a saisi `typed` : une extension oubliée est remise,
+/// sauf s'il en a choisi une autre connue. « Rapport v1.2 » n'a pas pour extension « 2 ».
+pub fn keep_extension(path: &str, typed: &str) -> String {
+    let (old, new) = (extension(path), extension(typed));
+    let known = CATEGORIES.iter().any(|c| c.1.split(' ').any(|e| !e.is_empty() && e == new));
+    if old.is_empty() || new == old || known { typed.to_string() } else { format!("{typed}{}", &path[path.len() - old.len() - 1..]) }
+}
+
 pub fn display_name(p: &str) -> String {
     if is_virtual(p) {
         return VIRTUAL.iter().find(|v| v.0 == p).map_or(p, |v| tr(v.1)).to_string();

@@ -3,7 +3,7 @@ use crate::config::APP_NAME;
 use crate::geometry::{rect, Rect};
 use crate::organizer::{is_virtual, parent, VIRTUAL};
 use std::ffi::c_void;
-use windows::core::{w, BOOL, HSTRING, PCSTR, PCWSTR};
+use windows::core::{w, BOOL, HSTRING, PCSTR, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -116,6 +116,12 @@ const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
 pub fn visible_virtual_items() -> Vec<String> {
     let key = format!(r"{EXPLORER}\HideDesktopIcons\NewStartPanel");
     VIRTUAL.iter().filter(|v| read_dword(&key, &v.0[2..]).map_or(v.2, |d| d == 0)).map(|v| v.0.to_string()).collect()
+}
+
+/// Vrai pendant que l'utilisateur saisit un nom sous une icône du Bureau.
+pub fn desktop_renaming() -> bool {
+    let Some((_, _, Some(list))) = find_desktop() else { return false };
+    unsafe { FindWindowExW(Some(list), None, w!("Edit"), None).is_ok_and(|h| IsWindowVisible(h).as_bool()) }
 }
 
 /// Masque la liste d'icônes sans toucher au registre : relancer Explorer suffit à la rétablir.
@@ -317,6 +323,44 @@ pub fn file_operation(op: FileOp, paths: &[String], folder: &str) -> std::thread
         CoUninitialize();
         r == 0
     })
+}
+
+/// Vrai si un autre logiciel tient ce fichier ouvert et empêche de le renommer ou de le jeter.
+pub fn in_use(path: &str) -> bool {
+    unsafe {
+        match CreateFileW(&HSTRING::from(path), DELETE.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None) {
+            Ok(h) => { let _ = CloseHandle(h); false }
+            Err(e) => e.code() == ERROR_SHARING_VIOLATION.to_hresult(),
+        }
+    }
+}
+
+/// Noms des logiciels qui utilisent ces fichiers, d'après Windows. Vide s'il ne le sait pas (dossiers).
+pub fn users_of(paths: &[String]) -> Vec<String> {
+    use windows::Win32::System::RestartManager::*;
+    let wide: Vec<HSTRING> = paths.iter().map(HSTRING::from).collect();
+    let files: Vec<PCWSTR> = wide.iter().map(|p| PCWSTR(p.as_ptr())).collect();
+    let (mut session, mut key) = (0, [0u16; 33]);
+    let mut names = vec![];
+    unsafe {
+        if RmStartSession(&mut session, None, PWSTR(key.as_mut_ptr())).is_err() {
+            return names;
+        }
+        let mut list = vec![RM_PROCESS_INFO::default(); 16];
+        let (mut needed, mut n, mut reasons) = (0, list.len() as u32, 0);
+        if RmRegisterResources(session, Some(&files), None, None).is_ok()
+            && RmGetList(session, &mut needed, &mut n, Some(list.as_mut_ptr()), &mut reasons).is_ok() {
+            for p in &list[..n as usize] {
+                let len = p.strAppName.iter().position(|c| *c == 0).unwrap_or(p.strAppName.len());
+                let name = String::from_utf16_lossy(&p.strAppName[..len]);
+                if !name.is_empty() && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        let _ = RmEndSession(session);
+    }
+    names
 }
 
 pub fn copy_text(text: &str) {

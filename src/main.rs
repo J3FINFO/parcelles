@@ -2,6 +2,12 @@
 //!
 //! CHANGELOG
 //! ---------
+//! 1.5.6 (31/12/2026 16:57)
+//!   - Un raccourci tout juste créé reste une minute sur le Bureau, le temps d'être nommé ;
+//!     plus rien n'est déplacé pendant un renommage sur le Bureau.
+//!   - Renommage ou mise à la corbeille refusés : les éléments ouverts et le logiciel en cause sont cités.
+//!   - Renommer un fichier sans taper son extension ne la fait plus perdre.
+//!   - Une sélection qui contient la Corbeille garde les actions utiles aux vrais fichiers.
 //! 1.5.5 (31/12/2026 16:30)
 //!   - « Ranger » montre d'abord ce qui va être déplacé, et où, avant toute action.
 //!   - « Annuler le dernier rangement » : zones, règles et fichiers reviennent, sous leur nom d'origine.

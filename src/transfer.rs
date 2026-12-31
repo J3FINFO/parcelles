@@ -13,7 +13,7 @@ use std::io::{Error, ErrorKind, Result};
 use std::path::Path;
 use std::time::Duration;
 
-/// Un fichier tout juste créé est peut-être encore en cours de nommage ou de téléchargement.
+/// Un fichier ou un raccourci tout juste créé est peut-être encore en cours de nommage ou de téléchargement.
 const SETTLE: Duration = Duration::from_secs(60);
 
 pub fn is_shortcut(p: &str) -> bool {
@@ -90,7 +90,7 @@ pub fn collect(zones: &mut [Zone], desktop_dirs: &[String], reserve: &str, files
             continue;
         }
         let Some(dir) = (if is_shortcut(p) && !is_dir { Some(reserve) } else { files }) else { continue };
-        if !is_dir && !is_shortcut(p) && (is_partial(p) || !now && is_recent(p)) {
+        if !is_dir && (is_partial(p) || !now && is_recent(p)) {
             out.waiting = true;
             continue;
         }
