@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const APP_NAME: &str = "Parcelles";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const BUILD_DATE: &str = "31/12/2026 16:57";
+pub const BUILD_DATE: &str = "01/01/2027 13:24";
 pub const ACCENTS: [(&str, &str); 8] = [
     ("#8DBF67", "Mousse"), ("#4FB3A5", "Lagune"), ("#5C9DE0", "Ciel"), ("#A58BE0", "Lavande"),
     ("#DE7FA7", "Rose"), ("#E2725B", "Brique"), ("#E3A94B", "Ocre"), ("#A9B0A6", "Pierre"),
@@ -95,6 +95,9 @@ pub struct Rule {
     pub tab_id: String,
 }
 
+/// Plus long délai de survol d'un onglet, en millisecondes.
+pub const MAX_HOVER_DELAY: i32 = 800;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -111,6 +114,9 @@ pub struct Settings {
     pub hide_native: bool,
     pub dblclick_hide: bool,
     pub hover_expand: bool,
+    /// Afficher un onglet quand la souris s'y arrête, après `hover_delay` millisecondes.
+    pub hover_tabs: bool,
+    pub hover_delay: i32,
     pub snap: bool,
     pub animations: bool,
     pub welcomed: bool,
@@ -126,7 +132,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings { language: String::new(), theme: "dark".into(), skin: String::new(), accent: ACCENTS[0].0.into(), opacity: 62, blur: true,
                    icon_size: 48, show_labels: true, hide_native: false, dblclick_hide: true,
-                   hover_expand: true, snap: true, animations: true, welcomed: false,
+                   hover_expand: true, hover_tabs: true, hover_delay: 200, snap: true, animations: true, welcomed: false,
                    check_updates: true, last_check: 0, latest: String::new(), notified: String::new() }
     }
 }
@@ -194,6 +200,7 @@ impl Store {
             }
         }
         data.settings.icon_size = data.settings.icon_size.clamp(24, 96);
+        data.settings.hover_delay = data.settings.hover_delay.clamp(0, MAX_HOVER_DELAY);
         data.settings.opacity = data.settings.opacity.clamp(0, 100);
         data.zones.iter_mut().for_each(Zone::repair);
         Store { file, settings: data.settings, zones: data.zones, rules: data.rules, free: data.free, moved: data.moved,
@@ -204,6 +211,11 @@ impl Store {
     /// Dossier où attendent les raccourcis rangés dans les zones.
     pub fn reserve(&self) -> String {
         self.file.with_file_name("Raccourcis").display().to_string()
+    }
+
+    /// Images des icônes gardées d'une session à l'autre ; ce dossier peut être effacé sans dommage.
+    pub fn icons_dir(&self) -> PathBuf {
+        self.file.with_file_name("Icones")
     }
 
     pub fn save(&self) -> std::io::Result<()> {

@@ -13,7 +13,7 @@ Organisez le Bureau de Windows en zones. Application originale et légère (un s
 - **Règles** : les nouveaux éléments du Bureau rejoignent la bonne zone, par type ou par motif (`facture*; *.pdf`).
 - **50 skins** : moderne, fluo, classique, old school et fantaisie, avec opacité et couleur réglables.
 - **Sept langues** : français, anglais, espagnol, allemand, italien, portugais, chinois simplifié. Parcelles suit celle de Windows.
-- **Zones** : déplacement, redimensionnement, aimantation, repli, onglets, fusion et détachement.
+- **Zones** : déplacement, redimensionnement, aimantation, repli, onglets (ouverts au clic ou au survol), fusion et détachement.
 - **Zones « dossier »** : le contenu d'un dossier affiché en direct.
 - **Dispositions** : enregistrez et restaurez l'agencement de vos zones.
 - **Mises à jour** : une fois par jour, Parcelles demande à GitHub le numéro de la dernière version (désactivable dans « À propos »). Rien n'est téléchargé ni installé sans vous.

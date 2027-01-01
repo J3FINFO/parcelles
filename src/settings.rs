@@ -1,7 +1,7 @@
 //! Fenêtre des réglages, en mode immédiat : chaque événement redessine la page et
 //! récolte l'action du composant concerné. Tout changement s'applique aussitôt.
 use crate::app::{self, dispatch, App, Preview, HOTKEYS};
-use crate::config::{Rule, Settings, ACCENTS, APP_NAME, BUILD_DATE, VERSION};
+use crate::config::{Rule, Settings, ACCENTS, APP_NAME, BUILD_DATE, MAX_HOVER_DELAY, VERSION};
 use crate::dialogs::{ask, confirm};
 use crate::gfx::*;
 use crate::lang::{count, tr, trf, LANGUAGES};
@@ -450,6 +450,8 @@ fn pages(a: &mut App, s: &SettingsWin) -> Vec<Block> {
                         vec![Switch(set.hide_native, Box::new(move |a| a.set_hide_native(!set.hide_native)))]),
                     row(tr("Double-clic sur le Bureau"), tr("Masque ou réaffiche toutes les zones."), vec![switch(&a.store.settings, |s| &mut s.dblclick_hide, App::commit)]),
                     row(tr("Déplier au survol"), tr("Une zone repliée s'ouvre quand la souris passe dessus."), vec![switch(&a.store.settings, |s| &mut s.hover_expand, App::commit)]),
+                    row(tr("Changer d'onglet au survol"), tr("Affiche un onglet quand la souris s'y arrête, sans cliquer."), vec![switch(&a.store.settings, |s| &mut s.hover_tabs, App::commit)]),
+                    row(tr("Délai avant de changer d'onglet"), "", vec![Slider(set.hover_delay, 0, MAX_HOVER_DELAY, 50, "ms", Box::new(|a, v| { a.store.settings.hover_delay = v; a.commit() }))]),
                     row(tr("Aimanter les zones"), tr("Aligne les bords pendant le déplacement."), vec![switch(&a.store.settings, |s| &mut s.snap, App::commit)]),
                 ]),
                 Block::Card(vec![row(tr("Lancer au démarrage de Windows"), "", vec![Switch(auto, Box::new(move |_| win::set_autostart(!auto)))])]),

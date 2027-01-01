@@ -1,6 +1,6 @@
 //! Fenêtre d'une zone : en-tête à onglets, éléments, repli, déplacement, redimensionnement.
 use crate::app::{dispatch, App};
-use crate::config::{Settings, Zone};
+use crate::config::{Settings, Tab, Zone};
 use crate::geometry::{fit, rect, snap_move, snap_resize, Edges, Rect};
 use crate::gfx::*;
 use crate::lang::tr;
@@ -27,6 +27,9 @@ const T_ANIM: usize = 1;
 const T_TIP: usize = 2;
 const T_EXPAND: usize = 3;
 const T_LEAVE: usize = 4;
+pub const T_TAB: usize = 5;
+/// Côté d'une icône en vue liste.
+const LIST_ICON: f32 = 20.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -129,6 +132,10 @@ impl ZoneWin {
     }
     fn px(&self, v: f32) -> i32 {
         (v * self.scale).round() as i32
+    }
+    /// Taille réelle, en pixels, des icônes d'un onglet.
+    pub fn icon_px(&self, t: &Tab, size: f32) -> i32 {
+        self.px(if t.view == "list" { LIST_ICON } else { size })
     }
     pub fn folder<'a>(&'a self, z: &'a Zone) -> &'a str {
         self.nav.get(&z.tab().id).unwrap_or(&z.tab().path)
@@ -251,6 +258,10 @@ impl App {
     }
     fn header_hit(&self, i: usize, p: (f32, f32)) -> Option<Key> {
         self.zones[i].header(self.model(i), &self.gfx, crate::skins::current(&self.store.settings).font).into_iter().find(|(_, r)| r.has(p)).map(|(k, _)| k)
+    }
+
+    fn tab_at(&self, i: usize, p: (f32, f32)) -> Option<usize> {
+        match self.header_hit(i, p).filter(|_| p.1 < HEADER) { Some(Key::Tab(t)) => Some(t), _ => None }
     }
 
     pub fn place(&mut self, i: usize) {
@@ -402,7 +413,7 @@ impl App {
                     g.paragraph(msg, rc(grid.view.x + 16.0, grid.view.cy() - h / 2.0, tw, h), Font::Body, k.muted(), Align::Center);
                 }
                 let hover = w.mouse.filter(|_| matches!(w.press, Press::None)).and_then(|m| w.item_at(&grid, m));
-                let icon = if grid.list { 20.0 } else { s.icon_size as f32 };
+                let icon = if grid.list { LIST_ICON } else { s.icon_size as f32 };
                 for (n, e) in w.entries.iter().enumerate() {
                     let cell = grid.cell(n, w.scroll);
                     if cell.b() < grid.view.y || cell.y > grid.view.b() {
@@ -416,7 +427,7 @@ impl App {
                     }
                     let b = if grid.list { rc(r.x + 6.0, r.cy() - icon / 2.0, icon, icon) }
                             else { rc(r.cx() - icon / 2.0, if s.show_labels { r.y + 6.0 } else { r.cy() - icon / 2.0 }, icon, icon) };
-                    match icons.get((e.path.clone(), e.mtime, (icon * w.scale).round() as i32)) {
+                    match icons.get((e.path.clone(), e.mtime, w.px(icon))) {
                         Some(bmp) => g.image(&bmp, b),
                         None => g.fill(b.inset(4.0), 6.0, ink(22.0)),
                     }
@@ -515,6 +526,9 @@ impl App {
     pub fn zone_move(&mut self, i: usize, c: (i32, i32)) {
         let grid = self.grid(i);
         let (others, areas, snap) = (self.other_rects(i), self.work_areas(), self.store.settings.snap);
+        let k = self.zones[i].scale;
+        let tab = self.tab_at(i, (c.0 as f32 / k, c.1 as f32 / k));
+        let tab_changed = tab != self.zones[i].mouse.and_then(|m| self.tab_at(i, m));
         let z = self.model(i);
         let (locked, collapsed) = (z.locked, z.collapsed);
         let w = &mut self.zones[i];
@@ -559,6 +573,9 @@ impl App {
                     if collapsed && self.store.settings.hover_expand {
                         w.timer(T_EXPAND, 220);
                     }
+                }
+                if tab_changed && self.store.settings.hover_tabs {
+                    if tab.is_some() { w.timer(T_TAB, self.store.settings.hover_delay as u32) } else { w.stop(T_TAB) }
                 }
                 if new != old || entered {
                     if new.is_some() { w.timer(T_TIP, 700) } else { w.stop(T_TIP) }
@@ -681,6 +698,7 @@ impl App {
         w.dirty = true;
         w.stop(T_EXPAND);
         w.stop(T_TIP);
+        w.stop(T_TAB);
     }
 
     fn zone_timer(&mut self, i: usize, id: usize) {
@@ -702,6 +720,16 @@ impl App {
             T_EXPAND => {
                 self.zones[i].stop(T_EXPAND);
                 self.expand(i);
+            }
+            T_TAB => {
+                let w = &self.zones[i];
+                w.stop(T_TAB);
+                // Un bouton enfoncé annonce un clic ou un déplacement de la zone.
+                if self.modal == 0 && matches!(w.press, Press::None) {
+                    if let Some(t) = w.mouse.and_then(|m| self.tab_at(i, m)) {
+                        self.set_tab(i, t);
+                    }
+                }
             }
             T_LEAVE => {
                 let (x, y) = win::cursor();

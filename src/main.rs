@@ -2,6 +2,10 @@
 //!
 //! CHANGELOG
 //! ---------
+//! 1.6.0 (01/01/2027 13:24)
+//!   - Icônes affichées bien plus vite : chargées à plusieurs, gardées d'une session à l'autre
+//!     (« %APPDATA%\Parcelles\Icones ») et préchargées pour les onglets inactifs.
+//!   - Les onglets s'ouvrent au survol, sans cliquer ; réglage et délai dans « Comportement ».
 //! 1.5.6 (31/12/2026 16:57)
 //!   - Un raccourci tout juste créé reste une minute sur le Bureau, le temps d'être nommé ;
 //!     plus rien n'est déplacé pendant un renommage sur le Bureau.

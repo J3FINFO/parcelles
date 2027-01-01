@@ -410,16 +410,74 @@ fn settings_pages_and_clicks() {
 fn icons_load_and_zones_stay_just_above_desktop() {
     let _u = ui();
     dispatch(App::organize);
-    // Images et divers partagent une zone : l'onglet inactif ne charge ses icônes qu'une fois ouvert.
-    assert!(wait(|a| a.icons.cache.len() >= 3));
-    dispatch(|a| {
-        let i = (0..a.zones.len()).find(|i| a.model(*i).tabs.len() > 1).unwrap();
-        a.set_tab(i, 1);
-    });
+    // Images et divers partagent une zone : l'onglet inactif est préchargé sans être ouvert.
+    assert!(get(|a| a.store.zones.iter().any(|z| z.tabs.len() > 1)));
     assert!(wait(|a| a.icons.cache.len() >= 4));
     assert!(get(|a| a.icons.cache.values().all(Option::is_some)));
     let ours = get(|a| a.handles());
     assert!(wait(|_| win::above_desktop().take(ours.len()).all(|h| ours.contains(&h))));
+}
+
+#[test]
+fn icons_come_back_from_disk_and_stale_ones_are_replaced() {
+    let u = ui();
+    let t = Tab { items: vec![u.t.path("a.pdf")], ..Default::default() };
+    dispatch(|a| a.add_zone(one(vec![t])));
+    let dir = get(|a| a.store.icons_dir());
+    let files = || std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).collect::<Vec<_>>();
+    assert!(wait(|a| !a.icons.cache.is_empty()));
+    let good: Vec<_> = files().into_iter().map(|f| (std::fs::read(&f).unwrap(), f)).collect();
+    assert!(!good.is_empty());
+    // Une image périmée s'affiche d'abord, puis la vraie la remplace sur le disque ; une image abîmée est refaite.
+    let stale = [&1u32.to_le_bytes()[..], &1u32.to_le_bytes(), &[9, 9, 9, 255]].concat();
+    for bad in [stale, vec![1, 2, 3]] {
+        good.iter().for_each(|(_, f)| std::fs::write(f, &bad).unwrap());
+        dispatch(|a| a.icons = crate::icons::Icons::new(a.hwnd, WM_APP + 2, a.store.icons_dir()));
+        dispatch(|a| a.restyle());
+        assert!(wait(|_| good.iter().all(|(b, f)| std::fs::read(f).is_ok_and(|n| n == *b))));
+        assert!(wait(|a| a.icons.cache.values().any(Option::is_some)));
+    }
+}
+
+#[test]
+fn hovering_a_tab_shows_it_when_enabled() {
+    let _u = ui();
+    dispatch(|a| a.add_zone(Zone { x: 300, y: 300, w: 400, h: 200, tabs: vec![Tab::named("Premier"), Tab::named("Second")], ..Default::default() }));
+    let (h, k) = get(|a| (a.zones[0].hwnd, a.screens.iter().find(|s| s.primary).unwrap().scale));
+    let p = |v: i32| (v as f32 * k) as i32;
+    let active = || get(|a| a.store.zones[0].active);
+    let fire = || unsafe { SendMessageW(h, WM_TIMER, Some(WPARAM(zone::T_TAB)), Some(LPARAM(0))); };
+    // Position du second onglet : la première, de gauche à droite, où un clic le montre.
+    let x = (20..300).step_by(5).find(|x| {
+        send(h, WM_LBUTTONDOWN, p(*x), p(18));
+        send(h, WM_LBUTTONUP, p(*x), p(18));
+        active() == 1
+    }).unwrap() + 10;
+    dispatch(|a| a.set_tab(0, 0));
+    send(h, WM_MOUSEMOVE, p(x), p(18));
+    assert_eq!(active(), 0, "rien avant la fin du délai");
+    fire();
+    assert_eq!(active(), 1);
+    // Bouton enfoncé : c'est un clic ou un déplacement, pas un survol.
+    dispatch(|a| a.set_tab(0, 0));
+    send(h, WM_LBUTTONDOWN, p(x), p(18));
+    fire();
+    assert_eq!(active(), 0);
+    send(h, WM_LBUTTONUP, p(x), p(18));
+    assert_eq!(active(), 1);
+    // Minuterie réelle : le délai est respecté, et rien ne se passe si le réglage est coupé.
+    for on in [false, true] {
+        dispatch(|a| {
+            a.set_tab(0, 0);
+            (a.store.settings.hover_tabs, a.store.settings.hover_delay) = (on, 0);
+        });
+        send(h, WM_MOUSEMOVE, p(x), p(100));
+        send(h, WM_MOUSEMOVE, p(x), p(18));
+        std::thread::sleep(Duration::from_millis(40));
+        let mut m = MSG::default();
+        let fired = unsafe { PeekMessageW(&mut m, Some(h), WM_TIMER, WM_TIMER, PM_REMOVE) }.as_bool() && m.wParam.0 == zone::T_TAB;
+        assert_eq!(fired, on);
+    }
 }
 
 fn post(h: HWND, msg: u32, x: i32, y: i32) {

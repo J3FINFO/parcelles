@@ -126,8 +126,9 @@ pub fn start(store: Store, fake_desktop: Option<String>) -> Result<()> {
         SendMessageW(tip, TTM_SETMAXTIPWIDTH, None, Some(LPARAM(600)));
         SendMessageW(tip, TTM_ADDTOOLW, None, Some(LPARAM(&tool(hwnd, &mut [0u16]) as *const _ as isize)));
         let refused = [(1, 'P'), (2, 'H')].map(|(i, k)| RegisterHotKey(Some(hwnd), i, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, k as u32).is_err());
+        let icons = Icons::new(hwnd, MSG_ICONS, store.icons_dir());
         let app = App {
-            hwnd, store, gfx: Gfx::new()?, icons: Icons::new(hwnd, MSG_ICONS), zones: vec![], settings: None, settings_dirty: false,
+            hwnd, store, gfx: Gfx::new()?, icons, zones: vec![], settings: None, settings_dirty: false,
             overlays: vec![], screens: win::screens(), hidden: false, peeking: false, modal: 0, refused, drag: None,
             queue: VecDeque::new(), clicks: Default::default(), watches: vec![], listings: Default::default(), tip, report: false, asked: HashSet::new(),
             update: update::State::Idle, update_reply: Default::default(), fake_desktop,
@@ -430,8 +431,19 @@ impl App {
             }
         }
         (0..self.zones.len()).for_each(|i| self.refresh(i));
+        self.warm_tabs();
         self.watch_folders();
         self.tick();
+    }
+
+    /// Précharge les icônes des onglets inactifs, pour qu'ils s'ouvrent sans attente.
+    fn warm_tabs(&mut self) {
+        let App { store, zones, icons, .. } = self;
+        let size = store.settings.icon_size as f32;
+        icons.warm(zones.iter().filter_map(|w| Some((w, store.zone(&w.id)?))).flat_map(|(w, z)| {
+            z.tabs.iter().enumerate().filter(|(n, t)| *n != z.active && !t.is_portal())
+                .flat_map(move |(_, t)| t.items.iter().map(move |p| (p.clone(), w.icon_px(t, size))))
+        }));
     }
 
     pub fn refresh(&mut self, i: usize) {
